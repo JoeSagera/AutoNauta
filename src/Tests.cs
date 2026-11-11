@@ -400,6 +400,63 @@ namespace NautaReconnect {
             Check("POST con respuesta perdida consume el límite",delegate { var p=new RetryPolicy(); for(int i=0;i<3;i++){try{p.LoginAttempt<int>(delegate{throw new IOException("Respuesta perdida");});}catch(IOException){}} Assert(p.AuthFailures==3&&p.AuthBlocked,"POST sin respuesta se reintentaría indefinidamente"); });
             Check("Cancelar una autenticación no consume el límite",delegate { var p=new RetryPolicy();try{p.LoginAttempt<int>(delegate{throw new OperationCanceledException();});}catch(OperationCanceledException){}Assert(p.AuthFailures==0,"Pausar consume intentos de cuenta"); });
             Check("Guardar cuenta cancela el intento anterior",delegate { string dir=Path.Combine(Path.GetTempPath(),"NautaTests-"+Guid.NewGuid().ToString("N"));var engine=new Engine(new SettingsStore(dir),true);FieldInfo cycle=typeof(Engine).GetField("cycle",BindingFlags.NonPublic|BindingFlags.Instance);var retry=(RetryPolicy)typeof(Engine).GetField("retry",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(engine);try{using(var cancel=new CancellationTokenSource()){cycle.SetValue(engine,cancel);retry.AuthBlocked=true;engine.SaveAccount("test@nauta.com.cu","test-no-real-secret");Assert(cancel.IsCancellationRequested&&!retry.AuthBlocked&&retry.AuthFailures==0,"No cancela el ciclo antiguo ni desbloquea la cuenta nueva");}}finally{cycle.SetValue(engine,null);engine.Shutdown();foreach(string f in Directory.GetFiles(dir))File.Delete(f);Directory.Delete(dir);} });
+            Check("Configuración ilegible se recupera de la copia de respaldo",delegate{
+                foreach(string damage in new[]{"",new string('\0',200),"{\"Username\":"}){
+                    string dir=Path.Combine(Path.GetTempPath(),"AutoNautaBackup-"+Guid.NewGuid().ToString("N"));try{
+                        var store=new SettingsStore(dir);store.Save(new AppSettings{Username="test@nauta.com.cu",ProtectedPassword=SettingsStore.Protect("fake-password"),IndicatorX=42});
+                        File.WriteAllText(store.ConfigPath,damage);
+                        var reopened=new SettingsStore(dir);var loaded=reopened.Load();
+                        Assert(reopened.RecoveredFromBackup&&loaded.IndicatorX==42&&SettingsStore.Unprotect(loaded.ProtectedPassword)=="fake-password","No recupera la configuración tras un guardado interrumpido");
+                        reopened.Save(loaded);var repaired=new SettingsStore(dir);
+                        Assert(repaired.Load().IndicatorX==42&&!repaired.RecoveredFromBackup,"No repara el archivo principal al volver a guardar");
+                    }finally{foreach(string file in Directory.GetFiles(dir))File.Delete(file);Directory.Delete(dir);}
+                }
+            });
+            Check("Eliminar credenciales también las quita de la copia de respaldo",delegate{
+                string dir=Path.Combine(Path.GetTempPath(),"AutoNautaBackup-"+Guid.NewGuid().ToString("N"));try{
+                    var store=new SettingsStore(dir);var value=new AppSettings{Username="test@nauta.com.cu",ProtectedPassword=SettingsStore.Protect("fake-password")};store.Save(value);
+                    Assert(File.ReadAllText(store.BackupPath).Contains("test@nauta.com.cu"),"Precondición: la copia refleja el guardado");
+                    value.Username="";value.ProtectedPassword="";store.Save(value);
+                    string backup=File.ReadAllText(store.BackupPath);
+                    Assert(backup==File.ReadAllText(store.ConfigPath)&&!backup.Contains("test@nauta.com.cu"),"La copia conserva la cuenta eliminada");
+                    File.WriteAllText(store.ConfigPath,"");
+                    Assert(new SettingsStore(dir).Load().ProtectedPassword=="","Recuperar la copia devuelve una contraseña eliminada");
+                }finally{foreach(string file in Directory.GetFiles(dir))File.Delete(file);Directory.Delete(dir);}
+            });
+            Check("Fallo al escribir la copia de respaldo no impide guardar y se reintenta",delegate{
+                string dir=Path.Combine(Path.GetTempPath(),"AutoNautaBackup-"+Guid.NewGuid().ToString("N"));try{
+                    var store=new SettingsStore(dir);var value=new AppSettings{IndicatorX=1};store.Save(value);value.IndicatorX=2;
+                    using(new FileStream(store.BackupPath,FileMode.Open,FileAccess.Read,FileShare.None))store.Save(value);
+                    Assert(store.Load().IndicatorX==2,"Un fallo de la copia impide guardar la configuración");
+                    store.Save(value);File.WriteAllText(store.ConfigPath,"");
+                    Assert(new SettingsStore(dir).Load().IndicatorX==2,"No reintenta la copia de respaldo pendiente");
+                }finally{foreach(string file in Directory.GetFiles(dir))File.Delete(file);Directory.Delete(dir);}
+            });
+            Check("Plazos cuentan tiempo transcurrido, no la hora de Windows",delegate{
+                long ticks=5000;var start=new DateTime(2026,1,1,12,0,0,DateTimeKind.Utc);var clock=new SteadyClock(start,()=>ticks,1000);
+                var p=new RetryPolicy();p.LastLogin=clock.Now;ticks+=30000;
+                Assert(clock.Now==start.AddSeconds(30)&&!p.CanLogin(clock.Now),"El plazo no avanza con el tiempo transcurrido");
+                ticks+=61000;Assert(p.CanLogin(clock.Now),"Noventa segundos transcurridos no liberan el siguiente intento");
+                DateTime before=SteadyClock.UtcNow;Thread.Sleep(30);DateTime after=SteadyClock.UtcNow;
+                Assert(after>before&&Math.Abs((after-DateTime.UtcNow).TotalMinutes)<1,"El reloj compartido no avanza o parte de una hora incorrecta");
+            });
+            Check("El motor mide sus plazos con el reloj de tiempo transcurrido",delegate{
+                using(var test=new Scenario()){
+                    test.Cycle();test.Cycle();Assert(test.Portal.Logins==1,"Precondición de login aceptado");
+                    var retry=(RetryPolicy)typeof(Engine).GetField("retry",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test.Engine);
+                    var until=(DateTime)typeof(Engine).GetField("loginSucceededUntil",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test.Engine);
+                    DateTime now=SteadyClock.UtcNow;
+                    Assert(retry.LastLogin<=now&&(now-retry.LastLogin).TotalSeconds<30&&until>now.AddMinutes(2)&&until<=now.AddMinutes(3),"El login no fija sus plazos con el reloj compartido");
+                    test.Cycle();Assert(test.Portal.Logins==1,"Repite el login dentro de la gracia");
+                }
+            });
+            Check("Router prefiere adaptadores físicos a los virtuales de VPN",delegate{
+                var ethernet=System.Net.NetworkInformation.NetworkInterfaceType.Ethernet;var wireless=System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211;
+                int cable=Networks.RouterRank(ethernet,"Realtek PCIe GbE Family Controller"),wifi=Networks.RouterRank(wireless,"Intel(R) Wi-Fi 6 AX201 160MHz");
+                Assert(cable<wifi,"El cable real deja de tener prioridad sobre el Wi-Fi");
+                foreach(string adapter in new[]{"Famatech Radmin VPN Ethernet Adapter","LogMeIn Hamachi Virtual Ethernet Adapter","TAP-Windows Adapter V9","Hyper-V Virtual Ethernet Adapter"})
+                    Assert(wifi<Networks.RouterRank(ethernet,adapter),"Un adaptador virtual gana al Wi-Fi real: "+adapter);
+            });
             Console.WriteLine("RESULTADO: "+passed+" correctas, "+failed+" fallidas"); return failed==0?0:1;
         }
     }

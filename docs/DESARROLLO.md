@@ -22,7 +22,7 @@ El compilador es el `csc.exe` de .NET Framework x64 instalado con Windows; el sc
 | `Core` / `Network` / `PinnedHttp` | Formulario Nauta, allowlists, rutas por socket, TLS y HTTP acotado |
 | `BoundedInput` | Lectura limitada de HTML y regex con timeout |
 | `AccountTime` | Contexto de sesión y consulta informativa del tiempo, sin ejecutar JavaScript |
-| `Storage` | DPAPI, configuración y registros rotados |
+| `Storage` | DPAPI, configuración volcada a disco con copia `config.json.bak` y registros rotados |
 | `RateMonitor` / `ServiceStatistics` | Tráfico del equipo y episodios de caída/recuperación |
 | `Ui` / `UiMain` / `UiTheme` | Ventana, actividad copiable, cápsula y muesca lateral |
 | `OverlayOrderGuard` | Prioridad del indicador por eventos de ventanas sin cambiar el foco |

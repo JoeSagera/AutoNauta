@@ -1,4 +1,4 @@
-AUTONAUTA 2.4.5 — BETA PARA WINDOWS X64
+AUTONAUTA 2.4.6 — BETA PARA WINDOWS X64
 
 Programa portátil para vigilar Nauta Hogar y volver a iniciar sesión cuando
 el portal confirma que se necesita acceso. No requiere instalador.
@@ -68,6 +68,10 @@ La contraseña y el contexto de sesión se cifran para tu usuario de Windows
 en %LOCALAPPDATA%\AutoNauta. Usuario y preferencias quedan en texto legible.
 No compartas esa carpeta ni los HTML guardados del portal.
 Puedes usar Eliminar cuenta en la aplicación para borrar los datos guardados.
+En esa carpeta hay también una copia de respaldo de la configuración
+(config.json.bak), con los mismos datos. Si un apagón deja ilegible el
+archivo principal, AutoNauta abre con la copia del último guardado completo.
+Eliminar cuenta borra la cuenta de los dos archivos.
 
 ALCANCE DE LA BETA
 Se comprobó el núcleo con pruebas locales, la interfaz y el contador en una

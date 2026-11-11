@@ -2,7 +2,7 @@
 
 ## Informar una vulnerabilidad
 
-Usa [Report a vulnerability](https://github.com/JoeSagera/AutoNauta/security/advisories/new) para informar en privado al mantenedor. Incluye versión, pasos reproducibles, efecto y un ejemplo con datos ficticios. No adjuntes contraseñas, `config.json`, cookies, HTML real de Nauta, UUID o CSRF de una sesión.
+Usa [Report a vulnerability](https://github.com/JoeSagera/AutoNauta/security/advisories/new) para informar en privado al mantenedor. Incluye versión, pasos reproducibles, efecto y un ejemplo con datos ficticios. No adjuntes contraseñas, `config.json` ni su copia `config.json.bak`, cookies, HTML real de Nauta, UUID o CSRF de una sesión.
 
 Los problemas normales de funcionamiento pueden ir en [Issues](https://github.com/JoeSagera/AutoNauta/issues). Si existe posible exposición de credenciales o un ataque reproducible, utiliza el canal privado antes de publicarlo. No hay un plazo garantizado de respuesta ni programa de recompensas.
 
@@ -12,7 +12,7 @@ La versión de referencia para correcciones es la beta pública más reciente. L
 
 ## Protección y límites
 
-- Contraseña y contexto de sesión: DPAPI `CurrentUser`, guardados en `%LOCALAPPDATA%\AutoNauta`. Usuario, IP recordada y preferencias: texto legible. DPAPI no protege frente a malware que ejecute con tu misma cuenta de Windows; durante el login hay datos sin cifrar en memoria.
+- Contraseña y contexto de sesión: DPAPI `CurrentUser`, guardados en `%LOCALAPPDATA%\AutoNauta`. Usuario, IP recordada y preferencias: texto legible. Desde 2.4.6 la misma carpeta contiene `config.json.bak`, una copia con idéntico contenido y protección que se reescribe en cada guardado; **Eliminar cuenta** quita la cuenta de ambos archivos. DPAPI no protege frente a malware que ejecute con tu misma cuenta de Windows; durante el login hay datos sin cifrar en memoria.
 - TLS 1.2: se comprueban nombre DNS, vigencia y cadena de confianza. No se acepta cualquier certificado y no se fija una huella de certificado. La revocación en línea no se exige antes de tener Internet; no se garantiza detectar un certificado revocado en ese momento. Un certificado de confianza instalado en Windows puede afectar esa validación.
 - Credenciales: el formulario reconocido y el tráfico de login se restringen al origen `https://secure.etecsa.net:8443/`. No se envían a las sondas públicas ni a una redirección externa. El contador se consulta mediante el endpoint informativo y no ejecuta el JavaScript de la página importada.
 - Los intentos están espaciados y limitados. Credenciales rechazadas, CAPTCHA o cuota insuficiente requieren revisión manual. Un portal comprometido en el origen legítimo queda fuera de la garantía de esta aplicación.

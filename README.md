@@ -22,7 +22,7 @@
 
 Para actualizar, sal de la versión anterior y sustituye el ejecutable. Tus datos y preferencias están fuera de la carpeta del programa. Los contadores de esta ejecución se reinician al volver a abrirlo.
 
-El código y ejecutable del repositorio ya incluyen **2.4.5 beta**; la última Release descargable sigue siendo 2.4.4. En 2.4.5, la versión aparece en el título y **Iniciar con Windows** está habilitado por defecto. Al iniciar sesión en Windows abre solo el indicador y activa la vigilancia conservando AUTO/MAN. Puedes desactivarlo en la ventana o en el menú del LED. Extrae el programa a una carpeta permanente; si lo mueves, vuelve a abrirlo para actualizar la ruta de inicio.
+El código y ejecutable del repositorio ya incluyen **2.4.6 beta**; la última Release descargable sigue siendo 2.4.4. La 2.4.6 [mejora la robustez](docs/ROBUSTEZ-2.4.6.md): la configuración conserva una copia de respaldo para sobrevivir a un apagón, los plazos de reintento no dependen de la hora de Windows y el portal se consulta por el adaptador físico aunque haya una VPN con adaptador virtual. Desde 2.4.5, la versión aparece en el título y **Iniciar con Windows** está habilitado por defecto. Al iniciar sesión en Windows abre solo el indicador y activa la vigilancia conservando AUTO/MAN. Puedes desactivarlo en la ventana o en el menú del LED. Extrae el programa a una carpeta permanente; si lo mueves, vuelve a abrirlo para actualizar la ruta de inicio.
 
 ## Qué hace
 

@@ -100,6 +100,17 @@ namespace NautaReconnect {
             return String.Join("&",fields.Select(x=>Uri.EscapeDataString(x.Key)+"="+Uri.EscapeDataString(x.Value??"")));
         }
     }
+    // Deadlines count elapsed time from one initial reading of the clock. A later
+    // correction of the Windows clock cannot extend or skip them.
+    internal sealed class SteadyClock {
+        readonly DateTime origin;
+        readonly Func<long> ticks;
+        readonly long started,frequency;
+        internal SteadyClock(DateTime origin,Func<long> ticks,long frequency) { this.origin=origin; this.ticks=ticks; this.frequency=frequency; started=ticks(); }
+        internal DateTime Now { get { return origin.AddTicks((long)((ticks()-started)*(double)TimeSpan.TicksPerSecond/frequency)); } }
+        static readonly SteadyClock shared=new SteadyClock(DateTime.UtcNow,System.Diagnostics.Stopwatch.GetTimestamp,System.Diagnostics.Stopwatch.Frequency);
+        internal static DateTime UtcNow { get { return shared.Now; } }
+    }
     public sealed class RetryPolicy {
         public int Failures;
         public DateTime LastLogin = DateTime.MinValue;

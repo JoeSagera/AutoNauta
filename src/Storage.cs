@@ -15,29 +15,51 @@ namespace NautaReconnect {
         }
         public readonly string DirectoryPath;
         public readonly string ConfigPath;
+        // Mirror of the last complete save. A power cut can leave config.json empty or zero-filled.
+        public readonly string BackupPath;
+        public bool RecoveredFromBackup {get;private set;}
         readonly object fileGate=new object();
         string savedJson;
         DateTime savedWriteTime;
+        bool backupSaved;
         internal Action<string,string> ReplaceFile=(source,destination)=>File.Replace(source,destination,null);
-        public SettingsStore(string path) { DirectoryPath=path; ConfigPath=Path.Combine(path,"config.json"); Directory.CreateDirectory(path); }
+        public SettingsStore(string path) { DirectoryPath=path; ConfigPath=Path.Combine(path,"config.json"); BackupPath=ConfigPath+".bak"; Directory.CreateDirectory(path); }
+        static AppSettings Read(string path) {
+            try { var c=new JavaScriptSerializer().Deserialize<AppSettings>(File.ReadAllText(path)); if(c==null) return null; c.IntervalSeconds=Math.Max(10,Math.Min(120,c.IntervalSeconds)); return c; }
+            catch { return null; }
+        }
         public AppSettings Load() {
             if(!File.Exists(ConfigPath)) return new AppSettings();
-            try { var c=new JavaScriptSerializer().Deserialize<AppSettings>(File.ReadAllText(ConfigPath)); if(c==null) throw new Exception(); c.IntervalSeconds=Math.Max(10,Math.Min(120,c.IntervalSeconds)); return c; }
-            catch { throw new InvalidDataException("La configuración guardada no se puede leer. Conserva config.json y revisa el archivo antes de continuar."); }
+            var current=Read(ConfigPath); if(current!=null) return current;
+            var backup=File.Exists(BackupPath)?Read(BackupPath):null;
+            if(backup==null) throw new InvalidDataException("La configuración guardada no se puede leer. Conserva config.json y revisa el archivo antes de continuar.");
+            RecoveredFromBackup=true;
+            Log(new Status(Light.Yellow,"Configuración recuperada","config.json no se podía leer; se usó la copia de respaldo del último guardado completo."));
+            return backup;
         }
+        // The data reaches the disk before the rename, so the file is the old or the new version, never a partial one.
+        static void WriteDurable(string path,string json,Action<string,string> replace) {
+            string temp=path+".tmp";
+            using(var stream=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None))using(var writer=new StreamWriter(stream,Encoding.UTF8)){writer.Write(json);writer.Flush();stream.Flush(true);}
+            if(File.Exists(path)){
+                for(int attempt=0;;attempt++){
+                    try{replace(temp,path);break;}
+                    catch(IOException error){int code=error.HResult&0xffff;if(attempt>=4||(code!=32&&code!=33&&code!=5&&code!=1175))throw;System.Threading.Thread.Sleep(25*(attempt+1));}
+                }
+            }else File.Move(temp,path);
+        }
+        // A copy that could not be refreshed must not keep older credentials than config.json.
+        void DropBackup() { try{File.Delete(BackupPath);}catch(IOException){}catch(UnauthorizedAccessException){} }
         public void Save(AppSettings value) {
             lock(fileGate){
             string json=new JavaScriptSerializer().Serialize(value);
-            if(json==savedJson&&File.Exists(ConfigPath)&&File.GetLastWriteTimeUtc(ConfigPath)==savedWriteTime)return;
-            string temp=ConfigPath+".tmp";
-            File.WriteAllText(temp,json,Encoding.UTF8);
-            if(File.Exists(ConfigPath)){
-                for(int attempt=0;;attempt++){
-                    try{ReplaceFile(temp,ConfigPath);break;}
-                    catch(IOException error){int code=error.HResult&0xffff;if(attempt>=4||(code!=32&&code!=33&&code!=5&&code!=1175))throw;System.Threading.Thread.Sleep(25*(attempt+1));}
-                }
-            }else File.Move(temp,ConfigPath);
-            savedJson=json;savedWriteTime=File.GetLastWriteTimeUtc(ConfigPath);
+            bool current=json==savedJson&&File.Exists(ConfigPath)&&File.GetLastWriteTimeUtc(ConfigPath)==savedWriteTime;
+            if(current&&backupSaved)return;
+            if(!current){WriteDurable(ConfigPath,json,ReplaceFile);savedJson=json;savedWriteTime=File.GetLastWriteTimeUtc(ConfigPath);backupSaved=false;}
+            // Written after the main file: one interruption never damages both. A failure here is retried on the next save.
+            try{WriteDurable(BackupPath,json,(source,destination)=>File.Replace(source,destination,null));backupSaved=true;}
+            catch(IOException){DropBackup();}
+            catch(UnauthorizedAccessException){DropBackup();}
             }
         }
         public static string Protect(string password) {

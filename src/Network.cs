@@ -41,9 +41,14 @@ namespace NautaReconnect {
             string s=(nic.Name+" "+nic.Description).ToLowerInvariant();
             return s.Contains("wireguard")||s.Contains("wintun")||nic.NetworkInterfaceType==NetworkInterfaceType.Tunnel;
         }
+        // Real Ethernet, then real Wi-Fi. The virtual adapter of a LAN-style VPN also
+        // reports Ethernet and a gateway, so it is only a last resort.
+        internal static int RouterRank(NetworkInterfaceType type,string description) {
+            return (RateMonitor.IsPhysical(type,description)?0:2)+(type==NetworkInterfaceType.Ethernet?0:1);
+        }
         public static NetworkLink Router() {
             var found=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up && !Tunnel(n) && n.NetworkInterfaceType!=NetworkInterfaceType.Loopback);
-            foreach(var nic in found.OrderBy(n=>n.NetworkInterfaceType==NetworkInterfaceType.Ethernet?0:1)) {
+            foreach(var nic in found.OrderBy(n=>RouterRank(n.NetworkInterfaceType,n.Description))) {
                 var ip=nic.GetIPProperties(); var local=ip.UnicastAddresses.Select(x=>x.Address).FirstOrDefault(x=>x.AddressFamily==AddressFamily.InterNetwork && !x.ToString().StartsWith("169.254."));
                 var gateway=ip.GatewayAddresses.Select(x=>x.Address).FirstOrDefault(x=>x.AddressFamily==AddressFamily.InterNetwork&&!x.Equals(IPAddress.Any));
                 if(local!=null&&gateway!=null) return new NetworkLink {Name=nic.Name,LocalIp=local,Gateway=gateway,Index=ip.GetIPv4Properties().Index};

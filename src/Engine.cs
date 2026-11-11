@@ -117,7 +117,7 @@ namespace NautaReconnect {
                     var response=client.GetLeftTime(session,stop.Token);var time=response.Code==200?AccountTime.ParseDuration(response.Body):null;
                     if(!time.HasValue)throw new ArgumentException("Nauta no confirmó el contador. Actualiza el tiempo en la página conectada, guárdala e inténtalo de nuevo.");
                     lock(settingsGate){Settings.ProtectedSession=SettingsStore.Protect(new JavaScriptSerializer().Serialize(session));store.Save(Settings);}
-                    accountQueryBlocked=false;nextAccountCheck=DateTime.UtcNow.AddSeconds(60);
+                    accountQueryBlocked=false;nextAccountCheck=SteadyClock.UtcNow.AddSeconds(60);
                     lock(metricsGate){metrics.Remaining=time;metrics.AccountCheckedUtc=DateTime.UtcNow;metrics.AccountNote="Contador vinculado a la sesión del navegador; se consulta cada minuto.";}
                     MetricsUpdated();
                     Count(s=>s.ForgetAuto());
@@ -179,7 +179,7 @@ namespace NautaReconnect {
             phase="comprobar Internet";var connection=network.Internet(token);
             token.ThrowIfCancellationRequested();
             if(connection.Connected){Connected();Set(Light.Green,"Internet conectado","Conexión comprobada a través de "+connection.Interface.Name+". El programa permanece esperando.");RefreshAccount(token);return;}
-            if(DateTime.UtcNow<loginSucceededUntil){Set(Light.Yellow,"Nauta conectado; esperando Internet","Nauta confirmó el login. Se verifica la salida actual sin repetir el acceso ni descartar el contador.");return;}
+            if(SteadyClock.UtcNow<loginSucceededUntil){Set(Light.Yellow,"Nauta conectado; esperando Internet","Nauta confirmó el login. Se verifica la salida actual sin repetir el acceso ni descartar el contador.");return;}
             if(!retry.ConfirmFailure()){Set(Light.Gray,"Verificando caída","Primer fallo de conectividad; esperando una segunda comprobación.");return;}
             Count(s=>s.Drop());
             token.ThrowIfCancellationRequested();
@@ -203,12 +203,12 @@ namespace NautaReconnect {
             if(!String.IsNullOrEmpty(Settings.ProtectedSession)){lock(settingsGate){Settings.ProtectedSession="";store.Save(Settings);}lock(metricsGate){metrics.Remaining=null;metrics.AccountNote="La sesión anterior terminó; esperando un nuevo contador de Nauta.";}MetricsUpdated();}
             if(!Settings.AutoLoginEnabled){Set(Light.Yellow,"Login automático desactivado","Nauta solicita acceso. La vigilancia continúa sin iniciar sesión automáticamente.");return;}
             if(retry.AuthBlocked){Set(Light.Red,"Autenticación detenida","Revisa el portal y guarda nuevamente la cuenta para permitir otro intento.");return;}
-            if(DateTime.UtcNow<loginSucceededUntil){Set(Light.Yellow,"Esperando recuperación","Se envió un inicio de sesión recientemente. Esperando la conexión antes de repetirlo.");return;}
+            if(SteadyClock.UtcNow<loginSucceededUntil){Set(Light.Yellow,"Esperando recuperación","Se envió un inicio de sesión recientemente. Esperando la conexión antes de repetirlo.");return;}
             string user,protectedPassword;lock(settingsGate){user=Settings.Username;protectedPassword=Settings.ProtectedPassword;}
             if(String.IsNullOrEmpty(user)||String.IsNullOrEmpty(protectedPassword)){Set(Light.Red,"Falta configurar la cuenta","El portal está disponible. Introduce usuario y contraseña en la ventana y pulsa Guardar cuenta.");return;}
-            if(!retry.CanLogin(DateTime.UtcNow)){Set(Light.Yellow,"Esperando próximo intento","El portal está disponible. Se espacian los intentos para evitar repetir autenticaciones.");return;}
+            if(!retry.CanLogin(SteadyClock.UtcNow)){Set(Light.Yellow,"Esperando próximo intento","El portal está disponible. Se espacian los intentos para evitar repetir autenticaciones.");return;}
             Set(Light.Yellow,"Iniciando sesión","El portal de Nauta está disponible. Intentando recuperar la sesión por el router.");
-            string password=SettingsStore.Unprotect(protectedPassword);token.ThrowIfCancellationRequested();retry.LastLogin=DateTime.UtcNow;
+            string password=SettingsStore.Unprotect(protectedPassword);token.ThrowIfCancellationRequested();retry.LastLogin=SteadyClock.UtcNow;
             phase="iniciar sesión";loginAwaitingVerification=true;BeginRecovery();
             PageResponse logged;try{logged=retry.LoginAttempt(delegate{Count(s=>s.Attempt());return client.Login(page,user,password,token);});}finally{password=null;}
             token.ThrowIfCancellationRequested();
@@ -218,7 +218,7 @@ namespace NautaReconnect {
             if(answer.Fatal)retry.AuthBlocked=true;
             if(answer.SessionInUse){loginAwaitingVerification=false;Count(s=>s.ForgetAuto());Set(Light.Yellow,"Sesión Nauta en uso","Se espera a que Nauta libere la sesión antes del próximo intento.");return;}
             if(answer.Error.Length>0&&!answer.Login&&!answer.Connected){loginAwaitingVerification=false;Count(s=>s.ForgetAuto());retry.AuthenticationFailed();Set(Light.Red,"Nauta devolvió un error",answer.Error+(retry.AuthBlocked?" Los intentos quedaron detenidos hasta revisar y guardar de nuevo la cuenta.":""));return;}
-            if(answer.Connected){Count(s=>s.Accepted());loginSucceededUntil=DateTime.UtcNow.AddMinutes(3);retry.Failures=0;}
+            if(answer.Connected){Count(s=>s.Accepted());loginSucceededUntil=SteadyClock.UtcNow.AddMinutes(3);retry.Failures=0;}
             phase="guardar contador del login";
             try{
                 var captured=network.CaptureSession(page,logged,user);
@@ -233,7 +233,7 @@ namespace NautaReconnect {
         void RefreshAccount(CancellationToken token){
             phase="consultar contador";
             if(Interlocked.Exchange(ref accountCheckRequested,0)!=0)nextAccountCheck=DateTime.MinValue;
-            if(DateTime.UtcNow<nextAccountCheck||accountQueryBlocked)return;nextAccountCheck=DateTime.UtcNow.AddSeconds(60);
+            if(SteadyClock.UtcNow<nextAccountCheck||accountQueryBlocked)return;nextAccountCheck=SteadyClock.UtcNow.AddSeconds(60);
             string user,encrypted,protectedSession;lock(settingsGate){user=Settings.Username;encrypted=Settings.ProtectedPassword;protectedSession=Settings.ProtectedSession;}
             if(String.IsNullOrEmpty(user)||String.IsNullOrEmpty(encrypted)){lock(metricsGate){metrics.AccountNote="Guarda tu cuenta para consultar el tiempo.";}MetricsUpdated();return;}
             try{
