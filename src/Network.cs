@@ -122,6 +122,7 @@ namespace NautaReconnect {
         PageResponse Login(PortalPage page,string user,string password,CancellationToken token);
         PageResponse QueryAccount(PortalPage page,string user,string password,CancellationToken token);
         PageResponse GetLeftTime(NautaSession session,CancellationToken token);
+        PageResponse Logout(NautaSession session,CancellationToken token);
     }
     public sealed class PortalClient : IPortalClient {
         readonly CookieContainer cookies=new CookieContainer();
@@ -129,6 +130,8 @@ namespace NautaReconnect {
         readonly IPAddress portal;
         public static readonly Uri Home=new Uri("https://secure.etecsa.net:8443/");
         public static bool InformationEndpoint(Uri uri){return PortalParser.Trusted(uri)&&uri.AbsolutePath.Trim('/').Equals("EtecsaQueryServlet",StringComparison.Ordinal);}
+        public static bool LogoutEndpoint(Uri uri){return PortalParser.Trusted(uri)&&uri.AbsolutePath.Trim('/').Equals("LogoutServlet",StringComparison.Ordinal);}
+        enum Scope{Any,Information,Logout}
         public PortalClient(NetworkLink link,IPAddress target) { router=link; portal=target; }
         public PageResponse Get(CancellationToken token) { return Send(Home,null,token); }
         public PageResponse Login(PortalPage page,string user,string password,CancellationToken token) {
@@ -140,28 +143,37 @@ namespace NautaReconnect {
         public PageResponse QueryAccount(PortalPage page,string user,string password,CancellationToken token){
             if(!page.Login)throw new InvalidOperationException("No se reconoció el formulario para consultar la cuenta.");
             var fields=new System.Collections.Generic.Dictionary<string,string>(page.Fields);fields[page.UserField]=user;fields[page.PasswordField]=password;
-            token.ThrowIfCancellationRequested();return Send(new Uri(Home,"/EtecsaQueryServlet"),PortalParser.Encode(fields),token,true);
+            token.ThrowIfCancellationRequested();return Send(new Uri(Home,"/EtecsaQueryServlet"),PortalParser.Encode(fields),token,Scope.Information);
         }
         public PageResponse GetLeftTime(NautaSession session,CancellationToken token){
             if(session==null||!session.ValidFor(session.Username))throw new InvalidOperationException("No hay un contador de sesión disponible.");
             var fields=session.QueryFields();
-            token.ThrowIfCancellationRequested();return Send(new Uri(Home,"/EtecsaQueryServlet"),PortalParser.Encode(fields),token,true);
+            token.ThrowIfCancellationRequested();return Send(new Uri(Home,"/EtecsaQueryServlet"),PortalParser.Encode(fields),token,Scope.Information);
         }
-        PageResponse Send(Uri uri,string body,CancellationToken token,bool informationOnly=false) {
+        // Closes only the session AutoNauta knows. The request never follows a
+        // redirect: the caller confirms the result by reading the portal again.
+        public PageResponse Logout(NautaSession session,CancellationToken token){
+            if(session==null||!session.ValidFor(session.Username))throw new InvalidOperationException("No hay una sesión Nauta conocida para cerrar.");
+            var fields=session.LogoutFields();
+            token.ThrowIfCancellationRequested();return Send(new Uri(Home,"/LogoutServlet"),PortalParser.Encode(fields),token,Scope.Logout);
+        }
+        PageResponse Send(Uri uri,string body,CancellationToken token,Scope scope=Scope.Any) {
             using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)){
                 deadline.CancelAfter(15000);
-                try{return SendRedirects(uri,body,deadline.Token,informationOnly);}
+                try{return SendRedirects(uri,body,deadline.Token,scope);}
                 catch(Exception error){token.ThrowIfCancellationRequested();if(deadline.IsCancellationRequested)throw new NetworkFailure("El portal no respondió a tiempo.",new RequestTimeoutException(error));throw;}
             }
         }
-        PageResponse SendRedirects(Uri uri,string body,CancellationToken token,bool informationOnly){
+        PageResponse SendRedirects(Uri uri,string body,CancellationToken token,Scope scope){
             for(int redirects=0;redirects<6;redirects++) {
                 token.ThrowIfCancellationRequested();
                 if(!PortalParser.Trusted(uri))throw new InvalidOperationException("Se bloqueó una redirección externa del portal.");
-                if(informationOnly&&!InformationEndpoint(uri))throw new InvalidOperationException("La consulta de tiempo no puede iniciar ni cerrar una sesión de navegación.");
+                if(scope==Scope.Logout&&!LogoutEndpoint(uri))throw new InvalidOperationException("El cierre de sesión solo se envía a LogoutServlet.");
+                if(scope!=Scope.Logout&&LogoutEndpoint(uri))throw new InvalidOperationException("Solo el cierre explícito puede llamar a LogoutServlet.");
+                if(scope==Scope.Information&&!InformationEndpoint(uri))throw new InvalidOperationException("La consulta de tiempo no puede iniciar ni cerrar una sesión de navegación.");
                 try {
                     string location; var response=PinnedHttp.Send(uri,portal,router,body,cookies,token,out location);
-                    if(response.Code>=300&&response.Code<=399&&!String.IsNullOrEmpty(location)){
+                    if(scope!=Scope.Logout&&response.Code>=300&&response.Code<=399&&!String.IsNullOrEmpty(location)){
                         uri=new Uri(uri,location);if(response.Code!=307&&response.Code!=308)body=null;continue;
                     }
                     return response;
@@ -195,23 +207,48 @@ namespace NautaReconnect {
         }
         // Follow the route Windows currently uses for each public probe. The
         // Nauta portal still uses the independent physical-router path.
+        // A healthy first probe answers well within this; past it, the second
+        // probe starts too, so a dead route costs one timeout instead of two.
+        internal const int ProbeStaggerMs=1200;
         internal static ConnectionCheck CheckCurrent(Func<string,CancellationToken,IPAddress[]> resolve,Func<IPAddress,NetworkLink> route,Func<Uri,IPAddress,NetworkLink,CancellationToken,PageResponse> send,CancellationToken token,System.Collections.Generic.List<string> trace=null){
-            string[] urls={"https://www.gstatic.com/generate_204","https://www.msftconnecttest.com/connecttest.txt"};
-            for(int i=0;i<urls.Length;i++){
-                token.ThrowIfCancellationRequested();Uri uri=new Uri(urls[i]);
-                try{
-                    foreach(var address in resolve(uri.Host,token).Where(a=>a.AddressFamily==AddressFamily.InterNetwork).Take(2)){
-                        try{
-                            token.ThrowIfCancellationRequested();var link=route(address);if(link==null)continue;
-                            Remember(uri,address);
-                            var response=send(uri,address,link,token);token.ThrowIfCancellationRequested();
-                            if(IsExpected(i,response.Code,response.Body)){if(trace!=null)trace.Add("Prueba "+i+": correcta");return new ConnectionCheck{Connected=true,Interface=link};}
-                            if(trace!=null)trace.Add("Prueba "+i+": respuesta no confirmada");
-                        }catch(Exception ex){token.ThrowIfCancellationRequested();if(trace!=null)trace.Add("Prueba "+i+": "+ex.GetType().Name);}
-                    }
-                }catch(Exception ex){token.ThrowIfCancellationRequested();if(trace!=null)trace.Add("Prueba "+i+": "+ex.GetType().Name);}
-                Networks.Addresses.Invalidate(uri.Host);
+            token.ThrowIfCancellationRequested();
+            var traceGate=new object();
+            Action<string> note=text=>{if(trace!=null)lock(traceGate)trace.Add(text);};
+            var group=CancellationTokenSource.CreateLinkedTokenSource(token);
+            Func<int,Task<ConnectionCheck>> launch=index=>Task.Factory.StartNew(()=>Probe(index,resolve,route,send,group.Token,note),CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default);
+            var pending=new System.Collections.Generic.List<Task<ConnectionCheck>>{launch(0)};bool second=false;
+            try{
+                while(pending.Count>0){
+                    int done=Task.WaitAny(pending.ToArray(),second?Timeout.Infinite:ProbeStaggerMs,token);
+                    if(done<0){pending.Add(launch(1));second=true;continue;}
+                    var finished=pending[done];pending.RemoveAt(done);
+                    if(finished.Status==TaskStatus.RanToCompletion&&finished.Result.Connected){token.ThrowIfCancellationRequested();return finished.Result;}
+                    if(!second){pending.Add(launch(1));second=true;}
+                }
+            }finally{
+                group.Cancel();
+                // Probes still running stop on the canceled token; release the source after them.
+                if(pending.Count==0)group.Dispose();
+                else Task.Factory.ContinueWhenAll(pending.ToArray(),all=>{foreach(var t in all){var ignored=t.Exception;}group.Dispose();},CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default);
             }
+            token.ThrowIfCancellationRequested();
+            return new ConnectionCheck();
+        }
+        static ConnectionCheck Probe(int i,Func<string,CancellationToken,IPAddress[]> resolve,Func<IPAddress,NetworkLink> route,Func<Uri,IPAddress,NetworkLink,CancellationToken,PageResponse> send,CancellationToken token,Action<string> note){
+            string[] urls={"https://www.gstatic.com/generate_204","https://www.msftconnecttest.com/connecttest.txt"};
+            token.ThrowIfCancellationRequested();Uri uri=new Uri(urls[i]);
+            try{
+                foreach(var address in resolve(uri.Host,token).Where(a=>a.AddressFamily==AddressFamily.InterNetwork).Take(2)){
+                    try{
+                        token.ThrowIfCancellationRequested();var link=route(address);if(link==null)continue;
+                        Remember(uri,address);
+                        var response=send(uri,address,link,token);token.ThrowIfCancellationRequested();
+                        if(IsExpected(i,response.Code,response.Body)){note("Prueba "+i+": correcta");return new ConnectionCheck{Connected=true,Interface=link};}
+                        note("Prueba "+i+": respuesta no confirmada");
+                    }catch(Exception ex){token.ThrowIfCancellationRequested();note("Prueba "+i+": "+ex.GetType().Name);}
+                }
+            }catch(Exception ex){token.ThrowIfCancellationRequested();note("Prueba "+i+": "+ex.GetType().Name);}
+            Networks.Addresses.Invalidate(uri.Host);
             return new ConnectionCheck();
         }
         public static bool Verify(NetworkLink vpn,CancellationToken token) {

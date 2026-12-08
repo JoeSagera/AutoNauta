@@ -19,7 +19,7 @@ namespace NautaReconnect
         readonly IndicatorForm indicator;
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
-        readonly ToolStripMenuItem toggleMenu, checkMenu,automaticMenu,pinnedMenu,restoreIndicatorMenu,startupMenu;
+        readonly ToolStripMenuItem toggleMenu, checkMenu,automaticMenu,pinnedMenu,restoreIndicatorMenu,startupMenu,logoutMenu,scheduleMenu,confirmLogoutMenu;
         readonly WindowsStartup startup;
         bool startupFailed;
         readonly System.Windows.Forms.Timer positionTimer;
@@ -64,6 +64,11 @@ namespace NautaReconnect
             var importMenu=new ToolStripMenuItem("Vincular contador del navegador…");importMenu.Click+=delegate{ImportCounter();};menu.Items.Add(importMenu);
             toggleMenu = new ToolStripMenuItem("Iniciar vigilancia"); toggleMenu.Click += delegate { ToggleRunning(); }; menu.Items.Add(toggleMenu);
             checkMenu = new ToolStripMenuItem("Comprobar ahora"); checkMenu.Click += delegate { RunCommand(delegate { controller.CheckNow(); },null); }; menu.Items.Add(checkMenu);
+            logoutMenu=new ToolStripMenuItem("Cerrar sesión Nauta y pausar");logoutMenu.Click+=delegate{LogoutNow();};menu.Items.Add(logoutMenu);
+            scheduleMenu=new ToolStripMenuItem("Programar cierre de sesión…");scheduleMenu.Click+=delegate{ScheduleLogout();};menu.Items.Add(scheduleMenu);
+            confirmLogoutMenu=new ToolStripMenuItem("Preguntar antes de cerrar sesión"){Checked=controller.Settings.ConfirmLogout};
+            confirmLogoutMenu.Click+=delegate{bool ask=!controller.Settings.ConfirmLogout;RunCommand(delegate{controller.Settings.ConfirmLogout=ask;controller.SaveSettings();},delegate{confirmLogoutMenu.Checked=ask;});};menu.Items.Add(confirmLogoutMenu);
+            menu.Items.Add(new ToolStripSeparator());
             automaticMenu=new ToolStripMenuItem("Login automático");automaticMenu.Click+=delegate{ToggleAutomatic();};menu.Items.Add(automaticMenu);
             startupMenu=new ToolStripMenuItem("Iniciar con Windows");startupMenu.Click+=delegate{ToggleStartup();};menu.Items.Add(startupMenu);
             pinnedMenu=new ToolStripMenuItem("Mantener barra expandida");pinnedMenu.Click+=delegate{TogglePinned();};menu.Items.Add(pinnedMenu);
@@ -71,7 +76,7 @@ namespace NautaReconnect
             foreach (ToolStripItem item in menu.Items) item.Padding = new Padding(0,Theme.S(2),0,Theme.S(2));
             indicator = new IndicatorForm(menu); indicator.OpenMain += delegate { ShowMain(true); }; indicator.MovedByUser += delegate { PositionChanged(); };
             indicator.ReadMetrics=CurrentMetrics;indicator.ExpansionChanged+=delegate{RefreshMetricsVisibility();};main.VisibleChanged+=delegate{RefreshMetricsVisibility();};
-            indicator.AutoLoginRequested+=delegate{ToggleAutomatic();};indicator.PinRequested+=delegate{TogglePinned();};indicator.SetPinned(controller.Settings.IndicatorPinned);
+            indicator.AutoLoginRequested+=delegate{ToggleAutomatic();};indicator.LogoutRequested+=delegate{LogoutNow();};indicator.PinRequested+=delegate{TogglePinned();};indicator.SetPinned(controller.Settings.IndicatorPinned);
             indicator.MoveAnchor(ClampPosition(StoredAnchor(),indicator.CollapsedSize));
             tray = new NotifyIcon { ContextMenuStrip = menu, Text = "AutoNauta" }; tray.DoubleClick += delegate { ShowMain(true); };
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaySettingsChanged;
@@ -83,6 +88,7 @@ namespace NautaReconnect
             main.Automatic.Click+=delegate{ToggleAutomatic();};
             main.Startup.Click+=delegate{ToggleStartup();};
             main.Clear.Click += delegate { ClearAccount(); };
+            main.Logout.Click+=delegate{LogoutNow();};main.ScheduleLogout.Click+=delegate{ScheduleLogout();};
             main.EditAccount.Click += delegate { BeginEditAccount(); }; main.CancelEdit.Click += delegate { CancelEditAccount(); };
             KeyEventHandler fieldKeys = delegate(object sender, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; SaveAccount(); }
@@ -194,6 +200,13 @@ namespace NautaReconnect
             main.Clear.Enabled = enabled && (HasSavedAccount || !String.IsNullOrEmpty(controller.Settings.Username));
             main.Automatic.Enabled=automaticMenu.Enabled=pinnedMenu.Enabled=enabled;
             main.Startup.Enabled=startupMenu.Enabled=enabled;
+            DateTime? scheduled=preview?null:controller.ScheduledLogout;
+            scheduleMenu.Text=scheduled.HasValue?"Cierre programado a las "+scheduled.Value.ToString("HH:mm")+"…":"Programar cierre de sesión…";
+            scheduleMenu.Checked=scheduled.HasValue;
+            logoutMenu.Enabled=scheduleMenu.Enabled=main.Logout.Enabled=main.ScheduleLogout.Enabled=enabled&&HasSavedAccount;
+            indicator.SetScheduledLogout(scheduled);
+            Theme.SetText(main.SessionDescription,scheduled.HasValue?"Se cerrará a las "+scheduled.Value.ToString("HH:mm")+".":"Deja de consumir tiempo.");
+            Theme.SetText(main.ScheduleLogout,scheduled.HasValue?scheduled.Value.ToString("HH:mm"):"Programar");
             main.EditAccount.Enabled = main.CancelEdit.Enabled = !exiting;
         }
         void ToggleAutomatic(){bool enabled=!controller.Settings.AutoLoginEnabled;RunCommand(delegate{controller.SetAutoLogin(enabled);},null);}
@@ -230,6 +243,30 @@ namespace NautaReconnect
                 if(dialog.ShowDialog(main)!=DialogResult.OK)return;string path=dialog.FileName;
                 RunCommand(delegate{controller.ImportSessionFile(path);},delegate{ApplyMetrics(CurrentMetrics());},delegate(Exception error){MessageBox.Show(main,error is ArgumentException?SafeText(error.Message):"No se pudo consultar el contador. Revisa el acceso al portal e inténtalo de nuevo.","Vincular contador",MessageBoxButtons.OK,MessageBoxIcon.Information);});
             }
+        }
+        void LogoutNow(){
+            if(preview||exiting||pending!=0)return;
+            if(controller.Settings.ConfirmLogout){
+                bool skipNext;
+                using(var dialog=new LogoutConfirmDialog()){if(dialog.ShowDialog(main.Visible?(IWin32Window)main:indicator)!=DialogResult.OK)return;skipNext=dialog.DontAskAgain;}
+                if(skipNext){controller.Settings.ConfirmLogout=false;confirmLogoutMenu.Checked=false;}
+            }
+            RunCommand(delegate{controller.SaveSettings();controller.Logout();},delegate{ApplyMetrics(CurrentMetrics());},delegate(Exception error){
+                MessageBox.Show(main,error is ArgumentException?SafeText(error.Message):"No se pudo llegar al portal para cerrar la sesión. Comprueba la conexión con el router e inténtalo de nuevo.\n\nLa vigilancia quedó en pausa.","Cerrar sesión Nauta",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            });
+        }
+        void ScheduleLogout(){
+            if(preview||exiting||pending!=0)return;
+            DateTime? current=controller.ScheduledLogout;DateTime? chosen;
+            using(var dialog=new LogoutScheduleDialog(current)){
+                var result=dialog.ShowDialog(main);
+                if(result==DialogResult.OK)chosen=dialog.NextOccurrence(DateTime.Now);
+                else if(result==DialogResult.Abort)chosen=null;
+                else return;
+            }
+            RunCommand(delegate{controller.ScheduleLogout(chosen);},null,delegate(Exception error){
+                MessageBox.Show(main,error is ArgumentException?SafeText(error.Message):"No se pudo programar el cierre. Inténtalo de nuevo.","Programar cierre de sesión",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            });
         }
         void RunCommand(Action action,Action complete,Action<Exception> failed = null) {
             if(preview || exiting || pending != 0) return; pending = 1; RefreshActions();
@@ -348,7 +385,7 @@ namespace NautaReconnect
             Point led=indicator.LedScreenPoint;
             indicator.SaveSnapshot(Path.Combine(folder,"ui-led.png"));indicator.SetExpanded(true,true);Assert(indicator.CurrentWidth==indicator.ExpandedWidth&&indicator.LedScreenPoint==led,"Expandir debe conservar el LED bajo el mouse.");
             indicator.SaveSnapshot(Path.Combine(folder,"ui-expanded.png"));
-            int autoClicks=0,pinClicks=0;indicator.AutoLoginRequested+=delegate{autoClicks++;};indicator.PinRequested+=delegate{pinClicks++;};indicator.TestClick(1);indicator.TestClick(2);Assert(autoClicks==1&&pinClicks==1,"Los botones AUTO y fijar deben emitir acciones separadas.");
+            int autoClicks=0,pinClicks=0,logoutClicks=0;indicator.AutoLoginRequested+=delegate{autoClicks++;};indicator.PinRequested+=delegate{pinClicks++;};indicator.LogoutRequested+=delegate{logoutClicks++;};indicator.TestClick(1);indicator.TestClick(2);indicator.TestClick(3);Assert(autoClicks==1&&pinClicks==1&&logoutClicks==1,"Los botones AUTO, fijar y cerrar sesión deben emitir acciones separadas.");
             indicator.SetHover(1);indicator.SaveSnapshot(Path.Combine(folder,"ui-expanded-hover-auto.png"));indicator.SetHover(0);
             indicator.SetPinned(true);indicator.SetExpanded(false,true);Assert(indicator.Expanded&&indicator.CurrentWidth==indicator.InformationWidth&&!indicator.ControlsVisible,"La barra fijada conserva información y oculta botones fuera del mouse.");indicator.SaveSnapshot(Path.Combine(folder,"ui-pinned.png"));
             indicator.SetAutomatic(false);indicator.SaveSnapshot(Path.Combine(folder,"ui-manual.png"));
@@ -573,8 +610,8 @@ namespace NautaReconnect
     // and is redrawn only when something visible changes. Timers run only during
     // a transition or a pending delay.
     internal sealed class IndicatorForm : Form {
-        // 96-DPI units: capsule 32×26, bar 356×26 (280 without controls), notch 7×22.
-        readonly int compactWidth=Theme.S(32),expandedWidth=Theme.S(356),informationWidth=Theme.S(280),barHeight=Theme.S(26),notchDepth=Math.Max(5,Theme.S(7)),notchHeight=Theme.S(22);
+        // 96-DPI units: capsule 32×26, bar 382×26 (280 without controls), notch 7×22.
+        readonly int compactWidth=Theme.S(32),expandedWidth=Theme.S(382),informationWidth=Theme.S(280),barHeight=Theme.S(26),notchDepth=Math.Max(5,Theme.S(7)),notchHeight=Theme.S(22);
         internal const int DockDelay=500,CollapseDelay=180,RevealDelay=2500;
         readonly ToolTip tooltip=new ToolTip();
         readonly System.Windows.Forms.Timer animation=new System.Windows.Forms.Timer{Interval=15};
@@ -605,7 +642,7 @@ namespace NautaReconnect
         internal Rectangle NativeBounds{get{RECT r;GetWindowRect(Handle,out r);return Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);}}
         [StructLayout(LayoutKind.Sequential)] struct RECT{public int Left,Top,Right,Bottom;}
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out RECT rect);
-        internal event EventHandler OpenMain,MovedByUser,AutoLoginRequested,PinRequested;
+        internal event EventHandler OpenMain,MovedByUser,AutoLoginRequested,PinRequested,LogoutRequested;
         internal event EventHandler ExpansionChanged;
         internal Func<Telemetry> ReadMetrics;
         // Tests replace the pointer source to stay independent of the real mouse.
@@ -634,7 +671,7 @@ namespace NautaReconnect
             else if(!hovering)ScheduleIdle(IdleDelay);
         }}
         internal Point LedScreenPoint{get{int side=Math.Min(currentWidth,compactWidth)/2;return new Point(location.X+(expandLeft?currentWidth-side:side),location.Y+barHeight/2);}}
-        internal void TestClick(int control){var rectangle=control==1?AutomaticBounds:PinBounds;var mouse=new MouseEventArgs(MouseButtons.Left,1,rectangle.X+rectangle.Width/2,rectangle.Y+rectangle.Height/2,0);OnMouseDown(mouse);OnMouseUp(mouse);}
+        internal void TestClick(int control){var rectangle=control==1?AutomaticBounds:control==2?PinBounds:LogoutBounds;var mouse=new MouseEventArgs(MouseButtons.Left,1,rectangle.X+rectangle.Width/2,rectangle.Y+rectangle.Height/2,0);OnMouseDown(mouse);OnMouseUp(mouse);}
         internal void TestHover(bool inside){if(inside)PointerEntered();else PointerLeft();}
         internal int TestHitControl(Point point){return HitControl(point);}
         internal void TestElapseDelay(){if(idleTimer.Enabled)IdleTick();}
@@ -677,7 +714,7 @@ namespace NautaReconnect
             };
             MouseUp += delegate(object sender,MouseEventArgs e) {
                 if(e.Button!=MouseButtons.Left)return;
-                if(pressedControl!=0){int action=pressedControl;pressedControl=0;if(HitControl(e.Location)==action){var handler=action==1?AutoLoginRequested:PinRequested;if(handler!=null)handler(this,EventArgs.Empty);}return;}
+                if(pressedControl!=0){int action=pressedControl;pressedControl=0;if(HitControl(e.Location)==action){var handler=action==1?AutoLoginRequested:action==2?PinRequested:LogoutRequested;if(handler!=null)handler(this,EventArgs.Empty);}return;}
                 if(!dragging)return;dragging=false;Capture=false;if(moved&&MovedByUser!=null)MovedByUser(this,EventArgs.Empty);
                 if(orderGuard!=null)orderGuard.Request();
                 if(!MouseOverBar())ScheduleIdle(IdleDelay);
@@ -827,9 +864,13 @@ namespace NautaReconnect
         int ContentX{get{return expandLeft?currentWidth-(pinned?Math.Max(informationWidth,currentWidth):expandedWidth)+Theme.S(10):compactWidth-Theme.S(2);}}
         internal Rectangle AutomaticBounds{get{return new Rectangle(ContentX+Theme.S(242),(barHeight-Theme.S(18))/2,Theme.S(46),Theme.S(18));}}
         internal Rectangle PinBounds{get{return new Rectangle(ContentX+Theme.S(294),(barHeight-Theme.S(22))/2,Theme.S(22),Theme.S(22));}}
-        int HitControl(Point p){if(!ControlsVisible||currentWidth<expandedWidth-Theme.S(5))return 0;Rectangle a=AutomaticBounds;a.Inflate(Theme.S(3),Theme.S(4));if(a.Contains(p))return 1;if(PinBounds.Contains(p))return 2;return 0;}
+        internal Rectangle LogoutBounds{get{return new Rectangle(ContentX+Theme.S(320),(barHeight-Theme.S(22))/2,Theme.S(22),Theme.S(22));}}
+        DateTime? scheduledLogout;
+        internal void SetScheduledLogout(DateTime? value){if(scheduledLogout==value)return;scheduledLogout=value;UpdateTooltip();if(ControlsVisible)Render();}
+        int HitControl(Point p){if(!ControlsVisible||currentWidth<expandedWidth-Theme.S(5))return 0;Rectangle a=AutomaticBounds;a.Inflate(Theme.S(3),Theme.S(4));if(a.Contains(p))return 1;if(PinBounds.Contains(p))return 2;if(LogoutBounds.Contains(p))return 3;return 0;}
         string TooltipText(){
             if(hoverControl==1)return automatic?"Login automático activado (AUTO).\nClic para pasar a manual: AutoNauta vigila, pero no inicia sesión.":"Login manual (MAN): AutoNauta vigila, pero no inicia sesión.\nClic para activar el login automático.";
+            if(hoverControl==3)return "Cerrar sesión Nauta y pausar la vigilancia, para dejar de consumir tiempo."+(scheduledLogout.HasValue?"\nCierre programado a las "+scheduledLogout.Value.ToString("HH:mm")+".":"\nPara programar una hora, usa el menú (clic derecho).");
             if(hoverControl==2)return pinned?"Barra fijada.\nClic para que se repliegue al retirar el mouse.":"Fijar la barra expandida.";
             string time=metrics.Remaining.HasValue?"Tiempo restante: "+RateMonitor.TimeText(metrics.Remaining)+(metrics.AccountCheckedUtc==DateTime.MinValue?"":" (consultado a las "+metrics.AccountCheckedUtc.ToLocalTime().ToString("HH:mm")+")"):"Tiempo restante: no disponible.\n"+ActivityList.Wrap(metrics.AccountNote??"",70);
             return "AutoNauta · "+statusText+"\n"+time+"\nBajada y subida: tráfico total del equipo.\nArrastra para mover · doble clic abre la ventana.";
@@ -889,7 +930,7 @@ namespace NautaReconnect
                 if(w<compactWidth+Theme.S(24)||n>.3F)return;
                 g.SetClip(capsule);g.SetClip(expandLeft?new Rectangle(0,0,w-compactWidth+Theme.S(6),h):new Rectangle(compactWidth-Theme.S(6),0,w-compactWidth+Theme.S(6),h),CombineMode.Intersect);
             }
-            // Fixed columns: time 90, download 76, upload 74, AUTO/MAN 46 and pin 22.
+            // Fixed columns: time 90, download 76, upload 74, AUTO/MAN 46, pin 22 and logout 22.
             int x=ContentX;float cyf=h/2F;
             using(Pen icon=Glyphs.Stroke(Palette.Secondary)){
                 Glyphs.Clock(g,icon,x+Theme.F(7F),cyf,Theme.F(12F));
@@ -912,6 +953,10 @@ namespace NautaReconnect
             if(hoverControl==2)using(Brush b=new SolidBrush(Palette.Hover))g.FillEllipse(b,pin);
             Color pinColor=pinned?Palette.Accent:(hoverControl==2?Palette.Text:Palette.Secondary);
             using(Pen p=Glyphs.Stroke(pinColor))using(Brush b=pinned?new SolidBrush(pinColor):null)Glyphs.Pin(g,p,b,pin.X+pin.Width/2F,pin.Y+pin.Height/2F,Theme.F(15F));
+            Rectangle power=LogoutBounds;bool hoverPower=hoverControl==3;
+            if(hoverPower)using(Brush b=new SolidBrush(Color.FromArgb(56,Palette.Danger)))g.FillEllipse(b,power);
+            Color powerColor=hoverPower?Palette.Danger:(scheduledLogout.HasValue?Palette.Warning:Palette.Secondary);
+            using(Pen p=Glyphs.Stroke(powerColor))Glyphs.Power(g,p,power.X+power.Width/2F,power.Y+power.Height/2F,Theme.F(12F));
         }
         internal int AlphaAt(int x,int y){return surface==null?0:surface.GetPixel(x,y).A;}
         internal void SaveSnapshot(string path){if(surface==null)Render();using(Bitmap copy=surface.Clone(new Rectangle(0,0,currentWidth,barHeight),PixelFormat.Format32bppArgb))copy.Save(path,ImageFormat.Png);}

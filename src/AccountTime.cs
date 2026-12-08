@@ -47,6 +47,17 @@ namespace NautaReconnect {
             var fields=Context==null?new Dictionary<string,string>():new Dictionary<string,string>(Context);
             fields["username"]=Username;fields["CSRFHW"]=Csrf;fields["ATTRIBUTE_UUID"]=Uuid;fields["op"]="getLeftTime";return fields;
         }
+        // Same session context as the counter, without an operation name.
+        public Dictionary<string,string> LogoutFields(){
+            if(!ValidFor(Username))throw new InvalidOperationException("No hay una sesión Nauta conocida para cerrar.");
+            var fields=Context==null?new Dictionary<string,string>():new Dictionary<string,string>(Context);
+            fields["username"]=Username;fields["CSRFHW"]=Csrf;fields["ATTRIBUTE_UUID"]=Uuid;return fields;
+        }
+        // The portal answers the logout call with a short script such as logoutcallback('SUCCESS').
+        public static bool LogoutConfirmed(int code,string body){
+            string value=body??"";if(code!=200||value.Length>4096)return false;
+            return HtmlRegex.IsMatch(value,@"\bSUCCESS\b",RegexOptions.IgnoreCase)&&!HtmlRegex.IsMatch(value,@"\bFAILURE\b",RegexOptions.IgnoreCase);
+        }
         public static NautaSession ReadSavedPage(string html,string username){
             try{using(HtmlRegex.Document())return ReadSavedPageBounded(html,username);}catch(RegexMatchTimeoutException){return null;}
         }

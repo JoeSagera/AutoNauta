@@ -19,6 +19,7 @@ namespace NautaReconnect {
         public bool StartWithWindows = true;
         public bool IndicatorPinned = false;
         public string ProtectedSession = "";
+        public bool ConfirmLogout = true;
     }
     public sealed class NetworkLink {
         public string Name;
@@ -37,6 +38,9 @@ namespace NautaReconnect {
         void SaveAccount(string user,string password); void SaveSettings();
         void ClearAccount(); void Shutdown();
         void ImportSessionFile(string path);
+        void Logout();
+        DateTime? ScheduledLogout {get;}
+        void ScheduleLogout(DateTime? localTime);
     }
     public sealed class Telemetry {
         public DateTime ServiceStartedUtc=DateTime.MinValue;

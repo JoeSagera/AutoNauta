@@ -8,6 +8,7 @@ namespace NautaReconnect {
         internal Func<CancellationToken,ConnectionCheck> Internet=token=>Connectivity.CheckCurrent(token);
         internal Func<NetworkLink> Router=Networks.Router;
         internal Func<NetworkLink,CancellationToken,CaptiveState> Captive=CaptiveProbe.Check;
+        internal Func<string> CaptiveDetail=()=>CaptiveProbe.LastDetail;
         internal Func<NetworkLink,CancellationToken,bool> RouterInternet=Connectivity.CheckRouter;
         internal Func<NetworkLink,string,CancellationToken,IPAddress> PortalAddress=Networks.PortalAddress;
         internal Func<NetworkLink,IPAddress,IPortalClient> Client=(router,address)=>new PortalClient(router,address);

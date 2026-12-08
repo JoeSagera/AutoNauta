@@ -10,14 +10,14 @@ namespace NautaReconnect
     internal sealed class MainWindow : Form {
         internal readonly CanvasPanel Canvas;
         internal readonly Label PreviewBanner, StateLabel, StateTime, StateDetail, TimeValue, DownValue, UpValue, TimeNote;
-        internal readonly Label WatchTitle, WatchDescription, AutoTitle, AutoDescription;
+        internal readonly Label WatchTitle, WatchDescription, AutoTitle, AutoDescription, SessionTitle, SessionDescription;
         internal readonly Label StartupTitle,StartupDescription;
         internal readonly Label StatisticsTitle,StatisticsSince,DropsValue,RecoveriesValue,AttemptsValue,SuccessesValue;
         readonly Label dropsCaption,recoveriesCaption,attemptsCaption,successesCaption;
         internal readonly Label AccountTitle, AccountSummary, AccountHint, UserCaption, PasswordCaption, ActivityTitle, FooterNote;
         readonly Label timeCaption, downCaption, upCaption;
         internal readonly LedDot StateDot;
-        internal readonly FlatButton Check, Toggle, EditAccount, CancelEdit, Save, Clear, Minimize, Exit,CopyActivity;
+        internal readonly FlatButton Check, Toggle, EditAccount, CancelEdit, Save, Clear, Minimize, Exit,CopyActivity,Logout,ScheduleLogout;
         internal readonly ToggleSwitch Automatic,Startup;
         internal readonly FieldBox UserField, PasswordField;
         internal readonly ActivityList Log;
@@ -55,6 +55,10 @@ namespace NautaReconnect
             WatchTitle = Make("Vigilancia",Theme.Strong,Palette.Text,surface);
             WatchDescription = Make("",Theme.Small,Palette.Secondary,surface); WatchDescription.AutoEllipsis = true;
             Toggle = new FlatButton("Iniciar",ButtonKind.Primary);
+            SessionTitle=Make("Sesión Nauta",Theme.Strong,Palette.Text,surface);
+            SessionDescription=Make("Deja de consumir tiempo.",Theme.Small,Palette.Secondary,surface);SessionDescription.AutoEllipsis=true;
+            ScheduleLogout=new FlatButton("Programar",ButtonKind.Secondary);
+            Logout=new FlatButton("Cerrar sesión",ButtonKind.Danger);
             AutoTitle = Make("Login automático",Theme.Strong,Palette.Text,surface);
             AutoDescription = Make("",Theme.Small,Palette.Secondary,surface); AutoDescription.AutoEllipsis = true;
             Automatic = new ToggleSwitch { AccessibleName = "Login automático" };
@@ -88,14 +92,16 @@ namespace NautaReconnect
 
             // Insertion order is the keyboard order: top to bottom, left to right.
             Control[] order = { PreviewBanner,StateDot,StateLabel,StateTime,StateDetail,timeCaption,TimeValue,downCaption,DownValue,upCaption,UpValue,TimeNote,Check,
-                WatchTitle,WatchDescription,Toggle,AutoTitle,AutoDescription,Automatic,StartupTitle,StartupDescription,Startup,AccountTitle,AccountSummary,EditAccount,CancelEdit,
+                WatchTitle,WatchDescription,Toggle,SessionTitle,SessionDescription,ScheduleLogout,Logout,AutoTitle,AutoDescription,Automatic,StartupTitle,StartupDescription,Startup,AccountTitle,AccountSummary,EditAccount,CancelEdit,
                 UserCaption,UserField,PasswordCaption,PasswordField,AccountHint,Save,Clear,StatisticsTitle,StatisticsSince,dropsCaption,DropsValue,recoveriesCaption,RecoveriesValue,attemptsCaption,AttemptsValue,successesCaption,SuccessesValue,ActivityTitle,CopyActivity,Log,FooterNote,Minimize,Exit };
             for(int i = 0; i < order.Length; i++) { order[i].TabIndex = i; Canvas.Controls.Add(order[i]); }
 
             string traffic = "Tráfico total del equipo en sus interfaces físicas, incluidas otras aplicaciones.\nNo es un test de velocidad.";
             foreach(Control c in new Control[] { downCaption,DownValue,upCaption,UpValue }) Tips.SetToolTip(c,traffic);
             Tips.SetToolTip(Check,"Comprueba ahora la conexión y el tiempo de la cuenta.");
-            Tips.SetToolTip(Toggle,"Pausar detiene las comprobaciones.\nNo cierra la sesión Nauta ni desconecta la VPN.");
+            Tips.SetToolTip(Toggle,"Pausar detiene las comprobaciones.\nNo cierra la sesión Nauta ni desconecta la VPN; para eso usa Cerrar sesión.");
+            Tips.SetToolTip(Logout,"Cierra la sesión Nauta para dejar de consumir tiempo y pausa la vigilancia,\npara que el login automático no vuelva a conectar.");
+            Tips.SetToolTip(ScheduleLogout,"Elige una hora para cerrar la sesión Nauta automáticamente.\nLa computadora debe seguir encendida.");
             Tips.SetToolTip(Automatic,"Desactivado, AutoNauta sigue vigilando pero no inicia sesión por ti.");
             Tips.SetToolTip(Startup,"Abre solo el indicador y activa la vigilancia al iniciar sesión en Windows.\nConserva el modo AUTO o MAN elegido. Mantén el programa en su carpeta.");
             Tips.SetToolTip(Clear,"Borra la cuenta y la contraseña guardadas en esta computadora.");
@@ -178,6 +184,11 @@ namespace NautaReconnect
                 Place(WatchTitle,x,y + Theme.S(11) + oy,descW,Theme.S(20)); Place(WatchDescription,x,y + Theme.S(31) + oy,descW,Theme.S(18));
                 Place(Toggle,x + w - toggleW,y + (rowH - button) / 2 + oy,toggleW,button);
                 y += rowH; controlDivider = y; y += 1;
+                int logoutW=Logout.PreferredWidthFor(Logout.Text),scheduleW=Math.Max(ScheduleLogout.PreferredWidthFor("Programar"),Theme.S(84)),sessionW=w-logoutW-scheduleW-Theme.S(24);
+                Place(SessionTitle,x,y + Theme.S(11) + oy,sessionW,Theme.S(20)); Place(SessionDescription,x,y + Theme.S(31) + oy,sessionW,Theme.S(18));
+                Place(Logout,x + w - logoutW,y + (rowH - button) / 2 + oy,logoutW,button);
+                Place(ScheduleLogout,x + w - logoutW - Theme.S(8) - scheduleW,y + (rowH - button) / 2 + oy,scheduleW,button);
+                y += rowH;
                 Place(AutoTitle,x,y + Theme.S(11) + oy,descW,Theme.S(20)); Place(AutoDescription,x,y + Theme.S(31) + oy,descW,Theme.S(18));
                 Place(Automatic,x + w - switchW,y + (rowH - button) / 2 + oy,switchW,button);
                 y += rowH;

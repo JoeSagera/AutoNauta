@@ -392,5 +392,10 @@ namespace NautaReconnect
             if(fill != null) g.FillPolygon(fill,body);
             g.DrawPolygon(pen,body); g.DrawLine(pen,x + 8 * u,y + 10F * u,x + 8 * u,y + 14.5F * u);
         }
+        // Power symbol: open ring with a vertical stroke, used for "close the Nauta session".
+        internal static void Power(Graphics g,Pen pen,float cx,float cy,float size) {
+            float r = size * .4F; g.DrawArc(pen,cx - r,cy - r + size * .06F,r * 2,r * 2,-55,290);
+            g.DrawLine(pen,cx,cy - size * .5F,cx,cy - size * .05F);
+        }
     }
 }

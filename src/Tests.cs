@@ -28,7 +28,11 @@ namespace NautaReconnect {
             internal int QueryCode=200;
             internal NautaSession LastSession;
             internal Func<PortalPage,string,string,CancellationToken,PageResponse> OnLogin;
-            public PageResponse Get(CancellationToken token){return new PageResponse{Code=200,Uri=Origin,Body=LoginHtml("/LoginServlet")};}
+            internal int Logouts,LogoutCode=200;
+            internal string LogoutAnswer="logoutcallback('SUCCESS');",HomeBody=LoginHtml("/LoginServlet");
+            internal NautaSession LoggedOut;
+            public PageResponse Get(CancellationToken token){return new PageResponse{Code=200,Uri=Origin,Body=HomeBody};}
+            public PageResponse Logout(NautaSession session,CancellationToken token){Logouts++;LoggedOut=session;return new PageResponse{Code=LogoutCode,Uri=new Uri(Origin,"/LogoutServlet"),Body=LogoutAnswer};}
             public PageResponse Login(PortalPage form,string user,string password,CancellationToken token){Logins++;if(OnLogin!=null)return OnLogin(form,user,password,token);return new PageResponse{Code=200,Uri=new Uri(Origin,"/web/online.do?CSRFHW=online-csrf"),Body=LoginAnswer};}
             public PageResponse QueryAccount(PortalPage form,string user,string password,CancellationToken token){Queries++;return new PageResponse{Code=QueryCode,Uri=new Uri(Origin,"/EtecsaQueryServlet"),Body="<tr><td>Crédito</td><td>250.00 CUP</td></tr>"};}
             public PageResponse GetLeftTime(NautaSession session,CancellationToken token){TimeQueries++;LastSession=session;return new PageResponse{Code=200,Body=TimeAnswer,Uri=new Uri(Origin,"/EtecsaQueryServlet")};}
@@ -39,13 +43,13 @@ namespace NautaReconnect {
             internal readonly Engine Engine;
             internal bool Internet,RouterInternet,PhysicalReady=true;
             internal CaptiveState Captive=CaptiveState.Unknown;
-            internal int DirectChecks,InternetChecks;
+            internal int DirectChecks,InternetChecks,InternetDelayMs;
             internal Scenario(){
                 var link=new NetworkLink{Name="Router de prueba",Index=10,LocalIp=IPAddress.Parse("192.0.2.20")};
                 var store=new SettingsStore(DirectoryPath);store.Save(new AppSettings{Username="test@nauta.com.cu",ProtectedPassword=SettingsStore.Protect("fake-password")});
                 Engine=new Engine(store,true,new EngineNetwork{
                     PhysicalReady=()=>PhysicalReady,
-                    Internet=token=>{InternetChecks++;return new ConnectionCheck{Connected=Internet,Interface=link};},Router=()=>link,Captive=(router,token)=>Captive,
+                    Internet=token=>{Interlocked.Increment(ref InternetChecks);if(InternetDelayMs>0)token.WaitHandle.WaitOne(InternetDelayMs);token.ThrowIfCancellationRequested();return new ConnectionCheck{Connected=Internet,Interface=link};},Router=()=>link,Captive=(router,token)=>Captive,
                     RouterInternet=(router,token)=>{DirectChecks++;return RouterInternet;},PortalAddress=(router,cached,token)=>IPAddress.Parse("192.0.2.30"),Client=(router,address)=>Portal});
                 Engine.Start();
             }
@@ -93,7 +97,7 @@ namespace NautaReconnect {
                     test.Cycle();test.Cycle();Assert(test.Portal.Logins==1&&test.Engine.Metrics.AutoLoginSuccesses==0,"Precondición de login aceptado aún sin Internet");
                     typeof(Engine).GetField("loginSucceededUntil",BindingFlags.NonPublic|BindingFlags.Instance).SetValue(test.Engine,DateTime.UtcNow.AddSeconds(-1));
                     test.Engine.SetAutoLogin(false);test.Cycle();test.Cycle();
-                    Assert(String.IsNullOrEmpty(test.Engine.Settings.ProtectedSession)&&test.Engine.Current.Message=="Login automático desactivado","Precondición de sesión terminada y MAN");
+                    Assert(!String.IsNullOrEmpty(test.Engine.Settings.ProtectedSession)&&test.Engine.Current.Message=="Login automático desactivado","Precondición de MAN; se conservan los datos para poder cerrar la sesión");
                     test.Internet=true;test.Cycle();Assert(test.Engine.Metrics.AutoLoginSuccesses==0&&test.Portal.Logins==1,"Atribuye a AUTO una recuperación independiente tras perder la sesión");
                 }
             });
@@ -263,7 +267,7 @@ namespace NautaReconnect {
             Check("Fallo VPN con Internet físico no inicia sesión",delegate{using(var test=new Scenario()){test.RouterInternet=true;test.Cycle();test.Cycle();Assert(test.Portal.Logins==0&&test.Engine.Current.Light==Light.Yellow&&test.DirectChecks==1,"Reautentica cuando el router ya tiene Internet");}});
             Check("Internet funcional no consulta login ni sonda física",delegate{using(var test=new Scenario()){test.Internet=true;test.Cycle();test.Cycle();Assert(test.Portal.Logins==0&&test.DirectChecks==0&&test.Engine.Current.Light==Light.Green,"Hace reconexiones innecesarias");}});
             Check("MAN sigue detectando portal sin enviar login",delegate{using(var test=new Scenario()){test.Engine.SetAutoLogin(false);test.Cycle();test.Cycle();Assert(test.Portal.Logins==0&&test.Engine.Current.Message=="Login automático desactivado","MAN envía credenciales de login");}});
-            Check("Usuario ya conectado no bloquea permanentemente AUTO",delegate{using(var test=new Scenario()){test.Captive=CaptiveState.LoginRequired;test.Portal.LoginAnswer="<script>alert('El usuario ya está conectado');</script>";test.Cycle();test.Cycle();var retry=(RetryPolicy)typeof(Engine).GetField("retry",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test.Engine);Assert(test.Portal.Logins==1&&!retry.AuthBlocked&&test.Engine.Current.Message=="Sesión Nauta en uso","Un estado transitorio desactiva AUTO");test.Cycle();Assert(test.Portal.Logins==1,"Repite login sin esperar");}});
+            Check("Usuario ya conectado no bloquea permanentemente AUTO",delegate{using(var test=new Scenario()){test.Captive=CaptiveState.LoginRequired;test.Portal.LoginAnswer="<script>alert('El usuario ya está conectado');</script>";test.Cycle();var retry=(RetryPolicy)typeof(Engine).GetField("retry",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test.Engine);Assert(test.Portal.Logins==1&&!retry.AuthBlocked&&test.Engine.Current.Message=="Sesión Nauta en uso","Un estado transitorio desactiva AUTO");test.Cycle();Assert(test.Portal.Logins==1,"Repite login sin esperar");}});
             Check("Vincular contador verifica Nauta y guarda solo contexto protegido",delegate{using(var test=new Scenario()){test.Engine.ImportSessionHtml(SavedOnline());Assert(test.Portal.Logins==0&&test.Portal.TimeQueries==1&&test.Engine.Metrics.Remaining.HasValue,"Importar inicia login o no consulta contador");string file=File.ReadAllText(Path.Combine(test.DirectoryPath,"config.json"));Assert(!file.Contains("online-csrf")&&!file.Contains("12345678abcdef")&&test.Engine.Settings.ProtectedSession.Length>0,"Guarda tokens sin protección");}});
             Check("Importación fallida conserva el contador existente",delegate{using(var test=new Scenario()){test.Engine.ImportSessionHtml(SavedOnline());string previous=test.Engine.Settings.ProtectedSession;test.Portal.TimeAnswer="errorop";bool rejected=false;try{test.Engine.ImportSessionHtml(SavedOnline());}catch(ArgumentException){rejected=true;}Assert(rejected&&test.Engine.Settings.ProtectedSession==previous&&test.Engine.Metrics.Remaining.HasValue&&test.Portal.Logins==0,"Una importación inválida pierde la sesión o autentica");}});
             Check("Sin VPN verifica Internet por la ruta física del sistema",delegate{
@@ -456,6 +460,113 @@ namespace NautaReconnect {
                 Assert(cable<wifi,"El cable real deja de tener prioridad sobre el Wi-Fi");
                 foreach(string adapter in new[]{"Famatech Radmin VPN Ethernet Adapter","LogMeIn Hamachi Virtual Ethernet Adapter","TAP-Windows Adapter V9","Hyper-V Virtual Ethernet Adapter"})
                     Assert(wifi<Networks.RouterRank(ethernet,adapter),"Un adaptador virtual gana al Wi-Fi real: "+adapter);
+            });
+            Check("Cierre de sesión envía el contexto de la sesión sin operación de contador",delegate{
+                var session=NautaSession.ReadSavedPage(SavedOnline(),"test@nauta.com.cu");var fields=session.LogoutFields();
+                Assert(fields["ATTRIBUTE_UUID"]=="12345678abcdef"&&fields["CSRFHW"]=="online-csrf"&&fields["username"]=="test@nauta.com.cu"&&fields["wlanuserip"]=="192.0.2.20"&&!fields.ContainsKey("op"),"Campos de cierre incorrectos");
+                Assert(session.QueryFields()["op"]=="getLeftTime","El cierre alteró la consulta del contador");
+            });
+            Check("Solo una respuesta SUCCESS confirma el cierre",delegate{
+                Assert(NautaSession.LogoutConfirmed(200,"logoutcallback('SUCCESS');")&&!NautaSession.LogoutConfirmed(200,"logoutcallback('FAILURE');")&&!NautaSession.LogoutConfirmed(302,"SUCCESS")&&!NautaSession.LogoutConfirmed(200,"")&&!NautaSession.LogoutConfirmed(200,"UNSUCCESSFUL"),"Confirma un cierre dudoso");
+                Assert(PortalClient.LogoutEndpoint(new Uri(Origin,"/LogoutServlet"))&&!PortalClient.LogoutEndpoint(new Uri("https://evil.test/LogoutServlet"))&&!PortalClient.InformationEndpoint(new Uri(Origin,"/LogoutServlet")),"Destino de cierre no restringido");
+            });
+            Check("Cerrar sesión pausa, llama al portal y olvida la sesión",delegate{
+                using(var test=new Scenario()){
+                    test.Cycle();test.Cycle();Assert(test.Portal.Logins==1&&test.Engine.Settings.ProtectedSession!="","Precondición: sesión capturada");
+                    test.Engine.Logout();
+                    Assert(test.Portal.Logouts==1&&test.Portal.LoggedOut.Uuid=="12345678abcdef","No envió el cierre con la sesión capturada");
+                    Assert(!test.Engine.Running&&test.Engine.Settings.ProtectedSession==""&&test.Engine.Current.Message=="Sesión Nauta cerrada","No pausó o conservó la sesión cerrada");
+                    test.Engine.Start();Assert(test.Engine.Running,"No permite reanudar tras cerrar");
+                }
+            });
+            Check("Cierre no confirmado conserva la sesión y queda en pausa",delegate{
+                using(var test=new Scenario()){
+                    test.Cycle();test.Cycle();test.Portal.LogoutAnswer="logoutcallback('FAILURE');";test.Captive=CaptiveState.Internet;
+                    bool refused=false;try{test.Engine.Logout();}catch(ArgumentException){refused=true;}
+                    Assert(refused&&!test.Engine.Running&&test.Engine.Settings.ProtectedSession!=""&&test.Engine.Current.Light==Light.Red,"Da por cerrada una sesión que sigue abierta");
+                }
+            });
+            Check("Sin datos de sesión no envía cierre y explica la situación",delegate{
+                using(var test=new Scenario()){
+                    test.Captive=CaptiveState.LoginRequired;test.Engine.Logout();
+                    Assert(test.Portal.Logouts==0&&!test.Engine.Running&&test.Engine.Current.Message=="No había una sesión Nauta abierta","Router que pide acceso no se reconoce como sin sesión");
+                    foreach(var state in new[]{CaptiveState.Internet,CaptiveState.Unknown}){test.Captive=state;bool refused=false;try{test.Engine.Logout();}catch(ArgumentException){refused=true;}
+                    Assert(refused&&test.Portal.Logouts==0&&test.Engine.Current.Light==Light.Red,"Sesión sin datos se da por cerrada: "+state);}
+                }
+            });
+            Check("Router que pide acceso a Nauta confirma la caída sin segunda espera",delegate{
+                using(var test=new Scenario()){test.Captive=CaptiveState.LoginRequired;test.Cycle();Assert(test.Portal.Logins==1,"Espera una segunda comprobación aunque el router redirige al portal");}
+                using(var test=new Scenario()){test.Captive=CaptiveState.Unknown;test.Cycle();Assert(test.Portal.Logins==0&&test.Engine.Current.Message=="Verificando caída","Un fallo dudoso inicia sesión sin confirmar");test.Cycle();Assert(test.Portal.Logins==1,"No inicia sesión tras confirmar");}
+            });
+            Check("Sonda de Internet lenta: el router se consulta en paralelo",delegate{
+                using(var test=new Scenario()){
+                    test.InternetDelayMs=5000;test.Captive=CaptiveState.LoginRequired;var watch=System.Diagnostics.Stopwatch.StartNew();long loginAt=-1;
+                    test.Portal.OnLogin=(form,user,password,token)=>{loginAt=watch.ElapsedMilliseconds;return new PageResponse{Code=200,Uri=new Uri(Origin,"/web/online.do?CSRFHW=online-csrf"),Body=OnlineHtml()};};
+                    test.Cycle();
+                    Assert(test.Portal.Logins==1&&loginAt>=0&&loginAt<3000,"Espera a que la sonda lenta agote su tiempo: login a los "+loginAt+" ms");
+                }
+                using(var test=new Scenario()){
+                    test.InternetDelayMs=2500;test.Captive=CaptiveState.Unknown;test.Internet=true;test.Cycle();
+                    Assert(test.Portal.Logins==0&&test.Engine.Current.Light==Light.Green,"Una respuesta dudosa del router descarta una sonda lenta que sí conecta");
+                }
+            });
+            Check("Motivo de una respuesta dudosa del router queda en el registro sin datos de sesión",delegate{
+                string detail;
+                CaptiveProbe.Classify("HTTP/1.1 302 Found\r\nLocation: http://10.180.0.30:8080/login?CSRFHW=secreto&wlanuserip=192.0.2.1\r\n\r\n",out detail);
+                Assert(detail.Contains("http://10.180.0.30:8080")&&!detail.Contains("secreto")&&!detail.Contains("wlanuserip"),"El motivo omite el destino o filtra parámetros: "+detail);
+                CaptiveProbe.Classify("HTTP/1.1 200 OK\r\n\r\n<script>location='http://secure.etecsa.net/'</script>",out detail);
+                Assert(detail.Contains("HTTP 200")&&detail.Contains("portal Nauta"),"No explica una página sin redirección: "+detail);
+            });
+            Check("Página del router que envía al portal Nauta confirma la caída; imitaciones no",delegate{
+                foreach(string page in new[]{"<script>location='https://secure.etecsa.net:8443/'</script>","<meta http-equiv=refresh content=\"0;url=https://secure.etecsa.net:8443/?CSRFHW=x&amp;wlanuserip=192.0.2.1\">","<script>window.location.href=\"https://secure.etecsa.net:8443\";</script>"})
+                    Assert(CaptiveProbe.Classify("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"+page)==CaptiveState.LoginRequired,"No reconoce la página del router: "+page);
+                foreach(string page in new[]{"<script>location='http://secure.etecsa.net:8443/'</script>","<script>location='https://secure.etecsa.net:84430/'</script>","<script>location='https://secure.etecsa.net:8443@evil.test/'</script>","<script>location='https://secure.etecsa.net.evil.test:8443/'</script>","<a>secure.etecsa.net</a>",LoginHtml("/LoginServlet")})
+                    Assert(CaptiveProbe.Classify("HTTP/1.1 200 OK\r\n\r\n"+page)==CaptiveState.Unknown,"Acepta una imitación del portal: "+page);
+                Assert(CaptiveProbe.Classify("HTTP/1.1 404 Not Found\r\n\r\n<script>location='https://secure.etecsa.net:8443/'</script>")==CaptiveState.Unknown,"Acepta páginas de error");
+            });
+            Check("Sondas de Internet: una ruta muerta cuesta un tiempo límite, no dos",delegate{
+                var link=new NetworkLink{Index=10};var watch=System.Diagnostics.Stopwatch.StartNew();int calls=0;
+                var dead=Connectivity.CheckCurrent((host,token)=>new[]{IPAddress.Parse("198.51.100.6")},address=>link,(uri,address,l,token)=>{Interlocked.Increment(ref calls);token.WaitHandle.WaitOne(2000);throw new IOException("Tiempo agotado");},CancellationToken.None);
+                long elapsed=watch.ElapsedMilliseconds;
+                Assert(!dead.Connected&&calls==2&&elapsed<3800,"Las sondas se esperan una tras otra: "+elapsed+" ms");
+                watch.Restart();calls=0;
+                var slow=Connectivity.CheckCurrent((host,token)=>new[]{IPAddress.Parse("198.51.100.7")},address=>link,(uri,address,l,token)=>{Interlocked.Increment(ref calls);if(uri.Host=="www.gstatic.com"){token.WaitHandle.WaitOne(5000);throw new IOException("Sin respuesta");}return new PageResponse{Code=200,Body="Microsoft Connect Test"};},CancellationToken.None);
+                Assert(slow.Connected&&watch.ElapsedMilliseconds<3000,"La segunda sonda no rescata a la primera bloqueada");
+            });
+            Check("Formulario de login no borra los datos de una sesión que sigue en uso",delegate{
+                using(var test=new Scenario()){
+                    test.Cycle();test.Cycle();string saved=test.Engine.Settings.ProtectedSession;Assert(saved!="","Precondición: sesión capturada");
+                    var until=typeof(Engine).GetField("loginSucceededUntil",BindingFlags.NonPublic|BindingFlags.Instance);until.SetValue(test.Engine,DateTime.MinValue);
+                    var retry=(RetryPolicy)typeof(Engine).GetField("retry",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test.Engine);retry.LastLogin=DateTime.MinValue;
+                    test.Portal.LoginAnswer="<script>alert('La sesión se encuentra activa en otro equipo');</script>";
+                    test.Cycle();test.Cycle();
+                    Assert(test.Portal.Logins==2&&test.Engine.Settings.ProtectedSession==saved,"Borra los datos de la sesión abierta al ver el formulario");
+                    test.Engine.Logout();Assert(test.Portal.Logouts==1,"No puede cerrar la sesión que sigue en uso");
+                }
+            });
+            Check("Preguntar antes de cerrar sesión está activado por defecto y se conserva",delegate{
+                string dir=Path.Combine(Path.GetTempPath(),"AutoNautaConfirm-"+Guid.NewGuid().ToString("N"));try{
+                    var store=new SettingsStore(dir);Directory.CreateDirectory(dir);File.WriteAllText(store.ConfigPath,"{\"Username\":\"test@nauta.com.cu\"}");
+                    var loaded=store.Load();Assert(loaded.ConfirmLogout,"Una configuración anterior desactiva la confirmación");
+                    loaded.ConfirmLogout=false;store.Save(loaded);Assert(!new SettingsStore(dir).Load().ConfirmLogout,"No recuerda «No volver a preguntar»");
+                }finally{if(Directory.Exists(dir)){foreach(string f in Directory.GetFiles(dir))File.Delete(f);Directory.Delete(dir);}}
+            });
+            Check("Cierre programado se ejecuta una vez a su hora",delegate{
+                using(var test=new Scenario()){
+                    test.Cycle();test.Cycle();
+                    DateTime target=DateTime.Now.AddHours(1);test.Engine.ScheduleLogout(target);
+                    Assert(test.Engine.ScheduledLogout.HasValue&&Math.Abs((test.Engine.ScheduledLogout.Value-target).TotalSeconds)<1,"No guarda la hora local");
+                    Assert(!test.Engine.RunScheduledLogout(DateTime.UtcNow,0)&&test.Portal.Logouts==0,"Cierra antes de tiempo");
+                    Assert(test.Engine.RunScheduledLogout(DateTime.UtcNow.AddHours(2),0)&&test.Portal.Logouts==1&&!test.Engine.ScheduledLogout.HasValue&&!test.Engine.Running,"No cierra a la hora programada");
+                    Assert(!test.Engine.RunScheduledLogout(DateTime.UtcNow.AddHours(3),0)&&test.Portal.Logouts==1,"Repite el cierre programado");
+                    bool refused=false;try{test.Engine.ScheduleLogout(DateTime.Now.AddMinutes(-1));}catch(ArgumentException){refused=true;}
+                    Assert(refused&&!test.Engine.ScheduledLogout.HasValue,"Admite una hora pasada");
+                    test.Engine.ScheduleLogout(DateTime.Now.AddHours(1));test.Engine.ScheduleLogout(null);Assert(!test.Engine.ScheduledLogout.HasValue,"No cancela la programación");
+                }
+            });
+            Check("Hora de cierre ya pasada hoy se programa para mañana",delegate{
+                var now=new DateTime(2026,12,8,23,10,0);
+                Assert(LogoutScheduleDialog.Next(now,0,30)==new DateTime(2026,12,9,0,30,0)&&LogoutScheduleDialog.Next(now,23,40)==new DateTime(2026,12,8,23,40,0)&&LogoutScheduleDialog.Next(now,23,10)==new DateTime(2026,12,9,23,10,0),"Calcula mal la próxima hora");
             });
             Console.WriteLine("RESULTADO: "+passed+" correctas, "+failed+" fallidas"); return failed==0?0:1;
         }
