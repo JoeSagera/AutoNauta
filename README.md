@@ -2,7 +2,7 @@
 
 **Reconexión automática de Nauta Hogar para Windows**, con un indicador discreto, tiempo restante de la cuenta y velocidades de subida y bajada del equipo.
 
-[Descargar AutoNauta 2.4.4 beta](https://github.com/JoeSagera/AutoNauta/releases/tag/v2.4.4) · [Guía de uso](docs/GUIA-AMIGOS.txt) · [Seguridad](SECURITY.md) · [Licencia MIT](LICENSE)
+[Descargar AutoNauta 2.4.6 beta](https://github.com/JoeSagera/AutoNauta/releases/tag/v2.4.6) · [Guía de uso](docs/GUIA-AMIGOS.txt) · [Seguridad](SECURITY.md) · [Licencia MIT](LICENSE)
 
 ![Barra flotante con información y controles](outputs/AutoNauta/barra-fijada-2.4.1/ui-pinned-controls-izquierda.png)
 
@@ -15,14 +15,14 @@
 
 ## Empezar
 
-1. Descarga **AutoNauta-v2.4.4-windows-x64.zip** desde la Release. Los enlaces «Source code» son el código fuente, no el programa listo para abrir.
+1. Descarga **AutoNauta-v2.4.6-windows-x64.zip** desde la Release. Los enlaces «Source code» son el código fuente, no el programa listo para abrir.
 2. Extrae el ZIP completo y abre `AutoNauta.exe`. Es portátil y no necesita permisos de administrador.
 3. Introduce tu propia cuenta de navegación terminada en `@nauta.com.cu` y su contraseña; pulsa **Guardar cuenta** y después **Iniciar**.
 4. Minimiza o cierra la ventana con la X: el indicador y la vigilancia siguen funcionando. Para cerrar el programa, elige **Salir**.
 
 Para actualizar, sal de la versión anterior y sustituye el ejecutable. Tus datos y preferencias están fuera de la carpeta del programa. Los contadores de esta ejecución se reinician al volver a abrirlo.
 
-El código y ejecutable del repositorio ya incluyen **2.4.6 beta**; la última Release descargable sigue siendo 2.4.4. La 2.4.6 [mejora la robustez](docs/ROBUSTEZ-2.4.6.md): la configuración conserva una copia de respaldo para sobrevivir a un apagón, los plazos de reintento no dependen de la hora de Windows y el portal se consulta por el adaptador físico aunque haya una VPN con adaptador virtual. Desde 2.4.5, la versión aparece en el título y **Iniciar con Windows** está habilitado por defecto. Al iniciar sesión en Windows abre solo el indicador y activa la vigilancia conservando AUTO/MAN. Puedes desactivarlo en la ventana o en el menú del LED. Extrae el programa a una carpeta permanente; si lo mueves, vuelve a abrirlo para actualizar la ruta de inicio.
+La Release **2.4.6 beta** es la versión actual. La 2.4.6 [mejora la robustez](docs/ROBUSTEZ-2.4.6.md): la configuración conserva una copia de respaldo para sobrevivir a un apagón, los plazos de reintento no dependen de la hora de Windows y el portal se consulta por el adaptador físico aunque haya una VPN con adaptador virtual. Desde 2.4.5, la versión aparece en el título y **Iniciar con Windows** está habilitado por defecto. Al iniciar sesión en Windows abre solo el indicador y activa la vigilancia conservando AUTO/MAN. Puedes desactivarlo en la ventana o en el menú del LED. Extrae el programa a una carpeta permanente; si lo mueves, vuelve a abrirlo para actualizar la ruta de inicio.
 
 ## Qué hace
 
