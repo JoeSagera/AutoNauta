@@ -1,6 +1,6 @@
 # Encargo para Claude: LED lateral discreto
 
-Eres el diseñador principal de AutoNauta. Implementa esta mejora sobre la versión actual 2.2.2 en `D:\Proyectos\nauta_autologer`, conservando tu diseño grafito, los colores de estado y el bajo consumo en segundo plano.
+Eres el diseñador principal de AutoNauta. Implementa esta mejora sobre la versión actual 2.2.2 de este repositorio, conservando tu diseño grafito, los colores de estado y el bajo consumo en segundo plano.
 
 ## Comportamiento solicitado
 
