@@ -1,4 +1,4 @@
-AUTONAUTA 2.4.6 — BETA PARA WINDOWS X64
+AUTONAUTA 2.4.7 — BETA PARA WINDOWS X64
 
 Programa portátil para vigilar Nauta Hogar y volver a iniciar sesión cuando
 el portal confirma que se necesita acceso. No requiere instalador.
@@ -48,6 +48,20 @@ derecho en el icono de AutoNauta junto al reloj y elige Recuperar LED.
 AUTO permite iniciar sesión cuando Nauta confirma que pide acceso.
 MAN mantiene la vigilancia, pero no inicia sesión automáticamente.
 Pausar detiene las comprobaciones; no cierra una sesión Nauta existente.
+
+CERRAR SESIÓN PARA NO CONSUMIR TIEMPO
+Nauta cobra mientras la sesión está abierta, aunque no uses Internet.
+Apagar el router no garantiza cerrarla. Usa Cerrar sesión: en la ventana
+(fila Sesión Nauta), en el botón de apagado de la barra o en el menú del LED.
+AutoNauta pausa la vigilancia para no volver a conectar y cierra la sesión.
+Para reconectar, pulsa Iniciar.
+Solo puede cerrar una sesión que abrió AutoNauta o que vinculaste con
+el HTML del navegador. Si se abrió en otro equipo, ciérrala desde allí.
+La confirmación tiene «No volver a preguntar»; puedes reactivarla con
+Preguntar antes de cerrar sesión, en el menú del LED.
+Programar elige una hora para cerrarla sola, por ejemplo al acostarte.
+Si la hora ya pasó hoy, se usa la de mañana. La computadora debe seguir
+encendida y sin suspender, y la hora se olvida al cerrar AutoNauta.
 
 TIEMPO Y VELOCIDADES
 Si la sesión se inició desde Chrome, pulsa Actualizar en la página de Nauta,

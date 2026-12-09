@@ -21,10 +21,11 @@ El compilador es el `csc.exe` de .NET Framework x64 instalado con Windows; el sc
 | `Engine` / `EngineNetwork` | Ciclo de vigilancia, cancelación, estados y servicios sustituibles en pruebas |
 | `Core` / `Network` / `PinnedHttp` | Formulario Nauta, allowlists, rutas por socket, TLS y HTTP acotado |
 | `BoundedInput` | Lectura limitada de HTML y regex con timeout |
-| `AccountTime` | Contexto de sesión y consulta informativa del tiempo, sin ejecutar JavaScript |
+| `AccountTime` | Contexto de sesión, consulta informativa del tiempo y campos de cierre de sesión, sin ejecutar JavaScript |
+| `CaptiveProbe` | Respuesta del router a la URL de prueba: Internet, acceso Nauta pedido o dudoso, con motivo registrable |
 | `Storage` | DPAPI, configuración volcada a disco con copia `config.json.bak` y registros rotados |
 | `RateMonitor` / `ServiceStatistics` | Tráfico del equipo y episodios de caída/recuperación |
-| `Ui` / `UiMain` / `UiTheme` | Ventana, actividad copiable, cápsula y muesca lateral |
+| `Ui` / `UiMain` / `UiTheme` / `UiSchedule` | Ventana, actividad copiable, cápsula y muesca lateral, confirmación y programación del cierre de sesión |
 | `OverlayOrderGuard` | Prioridad del indicador por eventos de ventanas sin cambiar el foco |
 | `WindowsStartup` | Entrada HKCU Run de AutoNauta, preferencia activada por defecto, ruta citada y reversión si falla el guardado |
 
