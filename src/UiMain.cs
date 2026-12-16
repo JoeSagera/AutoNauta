@@ -13,6 +13,8 @@ namespace NautaReconnect
         internal readonly Label WatchTitle, WatchDescription, AutoTitle, AutoDescription, SessionTitle, SessionDescription;
         internal readonly Label StartupTitle,StartupDescription;
         internal readonly Label StatisticsTitle,StatisticsSince,DropsValue,RecoveriesValue,AttemptsValue,SuccessesValue;
+        internal readonly Label Latency;
+        internal readonly FlatButton History;
         readonly Label dropsCaption,recoveriesCaption,attemptsCaption,successesCaption;
         internal readonly Label AccountTitle, AccountSummary, AccountHint, UserCaption, PasswordCaption, ActivityTitle, FooterNote;
         readonly Label timeCaption, downCaption, upCaption;
@@ -42,6 +44,8 @@ namespace NautaReconnect
             StateDot = new LedDot();
             StateLabel = Make("Esperando",Theme.Headline,Palette.Text,surface); StateLabel.AutoEllipsis = true;
             StateTime = Make("",Theme.Small,Palette.Muted,surface);
+            Latency=Make("Latencia TCP · —",Theme.Small,Palette.Secondary,surface);
+            Latency.TextAlign=ContentAlignment.MiddleRight;
             StateDetail = Make("",Theme.Body,Palette.Secondary,surface); StateDetail.AutoEllipsis = true;
             Check = new FlatButton("Comprobar ahora",ButtonKind.Secondary);
             timeCaption = Make("Tiempo restante",Theme.Small,Palette.Muted,surface);
@@ -81,7 +85,10 @@ namespace NautaReconnect
             ActivityTitle = Make("Actividad reciente",Theme.Section,Palette.Secondary,Palette.Background);
             CopyActivity=new FlatButton("Copiar actividad",ButtonKind.Quiet){BackColor=Palette.Background};
             StatisticsTitle=Make("Esta ejecución",Theme.Section,Palette.Secondary,Palette.Background);
+            History=new FlatButton("Historial",ButtonKind.Quiet){BackColor=Palette.Background,AccessibleName="Historial de interrupciones"};
             StatisticsSince=Make("La vigilancia no ha iniciado",Theme.Small,Palette.Muted,Palette.Background);
+            StatisticsTitle.TextAlign=StatisticsSince.TextAlign=ContentAlignment.MiddleLeft;
+            StatisticsSince.AutoEllipsis=true;
             dropsCaption=Make("Caídas",Theme.Small,Palette.Muted,surface);recoveriesCaption=Make("Recuperaciones",Theme.Small,Palette.Muted,surface);
             attemptsCaption=Make("Intentos AUTO",Theme.Small,Palette.Muted,surface);successesCaption=Make("AUTO efectivos",Theme.Small,Palette.Muted,surface);
             DropsValue=Make("0",Theme.Metric,Palette.Text,surface);RecoveriesValue=Make("0",Theme.Metric,Palette.Text,surface);AttemptsValue=Make("0",Theme.Metric,Palette.Text,surface);SuccessesValue=Make("0",Theme.Metric,Palette.Text,surface);
@@ -91,9 +98,9 @@ namespace NautaReconnect
             Exit = new FlatButton("Salir",ButtonKind.Secondary) { BackColor = Palette.Background };
 
             // Insertion order is the keyboard order: top to bottom, left to right.
-            Control[] order = { PreviewBanner,StateDot,StateLabel,StateTime,StateDetail,timeCaption,TimeValue,downCaption,DownValue,upCaption,UpValue,TimeNote,Check,
+            Control[] order = { PreviewBanner,StateDot,StateLabel,StateTime,Latency,StateDetail,timeCaption,TimeValue,downCaption,DownValue,upCaption,UpValue,TimeNote,Check,
                 WatchTitle,WatchDescription,Toggle,SessionTitle,SessionDescription,ScheduleLogout,Logout,AutoTitle,AutoDescription,Automatic,StartupTitle,StartupDescription,Startup,AccountTitle,AccountSummary,EditAccount,CancelEdit,
-                UserCaption,UserField,PasswordCaption,PasswordField,AccountHint,Save,Clear,StatisticsTitle,StatisticsSince,dropsCaption,DropsValue,recoveriesCaption,RecoveriesValue,attemptsCaption,AttemptsValue,successesCaption,SuccessesValue,ActivityTitle,CopyActivity,Log,FooterNote,Minimize,Exit };
+                UserCaption,UserField,PasswordCaption,PasswordField,AccountHint,Save,Clear,StatisticsTitle,StatisticsSince,History,dropsCaption,DropsValue,recoveriesCaption,RecoveriesValue,attemptsCaption,AttemptsValue,successesCaption,SuccessesValue,ActivityTitle,CopyActivity,Log,FooterNote,Minimize,Exit };
             for(int i = 0; i < order.Length; i++) { order[i].TabIndex = i; Canvas.Controls.Add(order[i]); }
 
             string traffic = "Tráfico total del equipo en sus interfaces físicas, incluidas otras aplicaciones.\nNo es un test de velocidad.";
@@ -164,7 +171,9 @@ namespace NautaReconnect
                 int checkW = Check.PreferredWidthFor(Check.Text), textX = x + Theme.S(36);
                 Place(StateDot,x,y + p + Theme.S(2) + oy,Theme.S(24),Theme.S(24));
                 Place(StateLabel,textX,y + p - Theme.S(1) + oy,x + w - textX,Theme.S(28));
-                Place(StateTime,textX,y + p + Theme.S(26) + oy,x + w - textX,Theme.S(18));
+                int latencyW=Theme.S(182);
+                Place(StateTime,textX,y + p + Theme.S(26) + oy,x + w - textX-latencyW,Theme.S(18));
+                Place(Latency,x+w-latencyW,y+p+Theme.S(26)+oy,latencyW,Theme.S(18));
                 y += p + Theme.S(52);
                 Place(StateDetail,x,y + oy,w,Theme.S(36));
                 y += Theme.S(36) + Theme.S(10); statusDivider = y; y += 1 + Theme.S(12);
@@ -216,7 +225,10 @@ namespace NautaReconnect
                 }
                 accountCard = new Rectangle(m,top,cardW,y - top); y += gap + Theme.S(6);
 
-                Place(StatisticsTitle,m+Theme.S(4),y+oy,Theme.S(120),Theme.S(20));Place(StatisticsSince,m+Theme.S(124),y+oy,cardW-Theme.S(128),Theme.S(20));y+=Theme.S(26);
+                int historyW=History.PreferredWidthFor(History.Text);
+                Place(StatisticsTitle,m+Theme.S(4),y+oy,Theme.S(120),button);
+                Place(StatisticsSince,m+Theme.S(124),y+oy,cardW-Theme.S(128)-historyW,button);
+                Place(History,m+cardW-historyW,y+oy,historyW,button);y+=button+Theme.S(6);
                 statisticsCard=new Rectangle(m,y,cardW,Theme.S(66));int statW=w/4;
                 Label[] captions={dropsCaption,recoveriesCaption,attemptsCaption,successesCaption},values={DropsValue,RecoveriesValue,AttemptsValue,SuccessesValue};
                 for(int i=0;i<4;i++){Place(captions[i],x+i*statW,y+Theme.S(8)+oy,statW-Theme.S(4),Theme.S(18));Place(values[i],x+i*statW,y+Theme.S(27)+oy,statW-Theme.S(4),Theme.S(28));}

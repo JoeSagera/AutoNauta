@@ -41,15 +41,16 @@ namespace NautaReconnect {
             internal readonly string DirectoryPath=Path.Combine(Path.GetTempPath(),"AutoNautaReconnect-"+Guid.NewGuid().ToString("N"));
             internal readonly FakePortal Portal=new FakePortal();
             internal readonly Engine Engine;
-            internal bool Internet,RouterInternet,PhysicalReady=true;
+            internal bool Internet,RouterInternet,PhysicalReady=true,DnsFailed;
             internal CaptiveState Captive=CaptiveState.Unknown;
+            internal Func<CancellationToken,CaptiveState> OnCaptive;
             internal int DirectChecks,InternetChecks,InternetDelayMs;
             internal Scenario(){
                 var link=new NetworkLink{Name="Router de prueba",Index=10,LocalIp=IPAddress.Parse("192.0.2.20")};
                 var store=new SettingsStore(DirectoryPath);store.Save(new AppSettings{Username="test@nauta.com.cu",ProtectedPassword=SettingsStore.Protect("fake-password")});
                 Engine=new Engine(store,true,new EngineNetwork{
                     PhysicalReady=()=>PhysicalReady,
-                    Internet=token=>{Interlocked.Increment(ref InternetChecks);if(InternetDelayMs>0)token.WaitHandle.WaitOne(InternetDelayMs);token.ThrowIfCancellationRequested();return new ConnectionCheck{Connected=Internet,Interface=link};},Router=()=>link,Captive=(router,token)=>Captive,
+                    Internet=token=>{Interlocked.Increment(ref InternetChecks);if(InternetDelayMs>0)token.WaitHandle.WaitOne(InternetDelayMs);token.ThrowIfCancellationRequested();return new ConnectionCheck{Connected=Internet,Interface=link,DnsFailed=DnsFailed};},Router=()=>link,Captive=(router,token)=>OnCaptive==null?Captive:OnCaptive(token),
                     RouterInternet=(router,token)=>{DirectChecks++;return RouterInternet;},PortalAddress=(router,cached,token)=>IPAddress.Parse("192.0.2.30"),Client=(router,address)=>Portal});
                 Engine.Start();
             }
@@ -63,12 +64,13 @@ namespace NautaReconnect {
             internal volatile bool Physical=true,Connected=true;
             internal int InternetChecks;
             internal Func<CancellationToken,bool> OnInternet;
-            internal WorkerScenario(bool allowPortal=false){
+            internal WorkerScenario(bool allowPortal=false,Func<double> clock=null,Func<double?> idle=null){
                 var link=new NetworkLink{Name="Red de prueba",Index=10,LocalIp=IPAddress.Parse("192.0.2.20")};
                 var store=new SettingsStore(path);if(allowPortal)store.Save(new AppSettings{Username="test@nauta.com.cu",ProtectedPassword=SettingsStore.Protect("fake-password")});
                 Engine=new Engine(store,false,new EngineNetwork{
+                    NowSeconds=clock??RateMonitor.NowSeconds,IdleSeconds=idle??IdlePolicy.WindowsIdleSeconds,
                     PhysicalReady=()=>Physical,
-                    Internet=token=>{Interlocked.Increment(ref InternetChecks);bool online=OnInternet==null?Connected:OnInternet(token);return new ConnectionCheck{Connected=online,Interface=link};},
+                    Internet=token=>{Interlocked.Increment(ref InternetChecks);bool online=OnInternet==null?Connected:OnInternet(token);return new ConnectionCheck{Connected=online,Interface=link,LatencyMs=83,LatencyHost="www.gstatic.com"};},
                     Router=()=>{if(allowPortal)return link;throw new Exception("No debe consultar el portal en esta prueba");},
                     Captive=(router,token)=>CaptiveState.LoginRequired,PortalAddress=(router,cached,token)=>IPAddress.Parse("192.0.2.30"),Client=(router,address)=>Portal
                 });
@@ -225,6 +227,182 @@ namespace NautaReconnect {
                     test.Engine.Start();test.WaitFor(()=>test.Engine.Current.Light==Light.Green);test.WaitIdle();test.Connected=false;test.Engine.NotifyNetworkChange();test.WaitFor(()=>test.Engine.Current.Message=="Verificando caída");test.WaitIdle();
                     test.Connected=true;var watch=System.Diagnostics.Stopwatch.StartNew();test.WaitFor(()=>test.Engine.Current.Light==Light.Green,4000);
                     Assert(watch.ElapsedMilliseconds<3500&&test.InternetChecks>=3,"La red lista después del evento espera quince segundos más");
+                }
+            });
+            Check("Pérdida ICMP limitada a una muestra cada 5 s y ventana de 20",delegate{
+                var sampler=new LossMonitor();var data=new Telemetry();
+                var target=new ConnectionCheck{Interface=new NetworkLink{Index=1},ProbeAddress=IPAddress.Parse("192.0.2.1")};
+                sampler.Select(target,data);
+                Assert(sampler.Take(0)!=null&&sampler.Take(4.999)==null&&sampler.Take(5)!=null,"Frecuencia de muestreo excesiva");
+                int generation=sampler.Generation;
+                sampler.Record(generation,false,data);
+                for(int i=0;i<3;i++)sampler.Record(generation,true,data);
+                sampler.Record(generation,null,data);
+                Assert(data.LossSamples==4&&data.LossText=="—","Contó un error local o mostró resultados prematuros");
+                sampler.Select(target,data);
+                sampler.Record(generation,true,data);
+                Assert(data.LossText=="20 %","No conserva las muestras entre comprobaciones");
+                for(int i=0;i<15;i++)sampler.Record(generation,true,data);
+                Assert(data.LossText=="5 %","Porcentaje incorrecto");
+                sampler.Record(generation,null,data);
+                Assert(data.LossText=="—"&&data.LostPackets==1,"Un error local deja visible una lectura antigua o suma pérdida");
+                sampler.Record(generation,true,data);
+                Assert(data.LossSamples==20&&data.LossText=="0 %","No retiró la muestra más antigua");
+                target.Interface.Index=2;sampler.Select(target,data);sampler.Record(generation,true,data);
+                Assert(data.LossSamples==0,"Aceptó una respuesta de la interfaz anterior");
+                for(int i=0;i<20;i++)sampler.Record(sampler.Generation,false,data);
+                Assert(data.LossText=="—","Un destino sin respuestas ICMP aparece como pérdida total");
+                target.ProbeAddress=IPAddress.Parse("192.0.2.2");sampler.Select(target,data);
+                Assert(data.LossSamples==0,"Mezcló muestras de distintos destinos");
+            });
+            Check("ICMP nunca cambia el estado de Internet y se desactiva al pausar",delegate{
+                string path=Path.Combine(Path.GetTempPath(),"AutoNautaEcho-"+Guid.NewGuid().ToString("N"));
+                int calls=0,now=0;
+                var link=new NetworkLink{Index=2,Name="Prueba"};
+                var engine=new Engine(new SettingsStore(path),true,new EngineNetwork{
+                    PhysicalReady=()=>true,NowSeconds=()=>now,
+                    Internet=t=>new ConnectionCheck{Connected=true,Interface=link,LatencyMs=77,ProbeAddress=IPAddress.Loopback},
+                    Echo=ip=>{Interlocked.Increment(ref calls);return false;}
+                });
+                try{
+                    engine.Start();
+                    var cycle=typeof(Engine).GetMethod("Cycle",BindingFlags.NonPublic|BindingFlags.Instance);
+                    cycle.Invoke(engine,new object[]{CancellationToken.None});
+                    engine.SampleLoss();engine.SampleLoss();
+                    Assert(SpinWait.SpinUntil(()=>engine.Metrics.LossSamples==1,2000)&&calls==1&&engine.Current.Light==Light.Green,"Un timeout ICMP afectó Internet o se duplicó la prueba");
+                    engine.SetLossMonitoring(false);now=5;engine.SampleLoss();
+                    Assert(!new SettingsStore(path).Load().MeasureLoss&&engine.Metrics.LossSamples==0&&engine.Metrics.LatencyMs==77,"Desactivar el ping borró la latencia o no guardó el ajuste");
+                    engine.SetLossMonitoring(true);cycle.Invoke(engine,new object[]{CancellationToken.None});
+                    engine.Pause();engine.SampleLoss();Thread.Sleep(50);
+                    Assert(calls==1&&engine.Metrics.LossSamples==0,"Se midió en pausa o con la opción desactivada");
+                }finally{engine.Shutdown();foreach(string file in Directory.GetFiles(path))File.Delete(file);Directory.Delete(path);}
+            });
+            Check("Latencia solo del destino con una respuesta comprobada",delegate{
+                var result=Connectivity.CheckCurrent((host,token)=>new[]{IPAddress.Loopback},ip=>new NetworkLink(),
+                    (uri,ip,link,token)=>uri.Host.Contains("gstatic")?new PageResponse{Code=500,ConnectMs=5}:new PageResponse{Code=200,Body="Microsoft Connect Test",ConnectMs=87},CancellationToken.None);
+                Assert(result.Connected&&result.LatencyMs==87&&result.LatencyHost=="www.msftconnecttest.com","Usó la latencia de una prueba fallida");
+                using(var test=new WorkerScenario()){
+                    test.Engine.Start();test.WaitFor(()=>test.Engine.Current.Light==Light.Green);
+                    Assert(test.Engine.Metrics.LatencyMs==83,"No muestra la medición");
+                    test.Physical=false;test.Engine.NotifyNetworkChange();test.WaitFor(()=>test.Engine.Current.Message=="Sin conexión de red");
+                    Assert(!test.Engine.Metrics.LatencyMs.HasValue,"Muestra latencia antigua sin enlace");
+                }
+            });
+            Check("Historial de caídas agrupa fallos y distingue pausas y reinicios",delegate{
+                using(var test=new Scenario()){
+                    test.PhysicalReady=false;test.Cycle();
+                    Assert(test.Engine.OutageReport().Contains("Sin interrupciones"),"El arranque sin red cuenta como caída");
+                    test.PhysicalReady=true;test.Internet=true;test.Cycle();
+                    test.PhysicalReady=false;test.Cycle();test.Cycle();
+                    Assert(test.Engine.OutageReport().Contains("En curso"),"No muestra la caída en curso");
+                    Assert(new OutageHistory(test.DirectoryPath).Report(0).Contains("Sin seguimiento"),"Después de un reinicio sigue midiendo una caída");
+                    test.PhysicalReady=true;test.Cycle();
+                    test.PhysicalReady=false;test.Cycle();test.Engine.Pause();
+                    var report=new OutageHistory(test.DirectoryPath).Report(0);
+                    Assert(report.Contains("Caídas registradas  2")&&report.Contains("Recuperaciones  1")&&report.Contains("Vigilancia detenida")&&!report.Contains("En curso"),"Pausa contada como recuperación o historial duplicado");
+                }
+            });
+            Check("Historial limita los registros, mide duración y reconoce AUTO",delegate{
+                using(var test=new Scenario()){
+                    var history=new OutageHistory(test.DirectoryPath);
+                    for(int i=0;i<101;i++){history.Begin(false,100);history.Finish(161,true,i==100);}
+                    string report=new OutageHistory(test.DirectoryPath).Report(300);
+                    Assert(report.Contains("Caídas registradas  100")&&report.Contains("01:41:40")&&report.Contains("00:01:01")&&report.Contains("Recuperada con AUTO"),"Límite o duración incorrectos");
+                    Assert(!report.Contains("@")&&!report.Contains("192.0.2."),"Datos personales en el historial");
+                }
+            });
+            Check("Actividad, error de lectura y aviso tardío protegen del cierre",delegate{
+                var policy=new IdlePolicy();policy.Reset(0);
+                Assert(policy.Evaluate(0,9999,9999)==IdleAction.None,"Cierra por defecto");
+                policy.Reset(0);
+                Assert(policy.Evaluate(15,840,840)==IdleAction.Warn&&policy.Evaluate(15,900,2)==IdleAction.None,"No canceló por actividad");
+                Assert(policy.Evaluate(15,1900,1002)==IdleAction.Warn&&policy.Evaluate(15,1959,1061)==IdleAction.None,"No concedió el minuto tras aviso tardío");
+                Assert(policy.Evaluate(15,1960,null)==IdleAction.None&&policy.Evaluate(15,1961,1063)==IdleAction.None,"Cierra sin información de Windows");
+                Assert(policy.Evaluate(1,5000,5000)==IdleAction.None,"Acepta valor inválido");
+            });
+            Check("Inactividad respeta reanudación, avisa y cierra una sola vez",delegate{
+                int now=0,notices=0;
+                using(var test=new WorkerScenario(true,()=>Volatile.Read(ref now),()=>10000)){
+                    test.Engine.ImportSessionHtml(SavedOnline());
+                    test.Engine.TimeNotice+=message=>Interlocked.Increment(ref notices);
+                    test.Engine.ConfigureIdle(15);test.Engine.Start();
+                    test.WaitFor(()=>test.Engine.Current.Light==Light.Green);test.WaitIdle();
+                    Interlocked.Exchange(ref now,840);test.Engine.CheckNow();test.WaitFor(()=>notices==1);test.WaitIdle();
+                    int probes=test.InternetChecks;
+                    Interlocked.Exchange(ref now,900);test.Engine.ResumeFromSleep();test.WaitFor(()=>test.InternetChecks>probes);test.WaitIdle();
+                    Assert(test.Engine.Running&&test.Portal.Logouts==0,"Cierra al reanudar");
+                    Interlocked.Exchange(ref now,1740);test.Engine.CheckNow();test.WaitFor(()=>notices==2);test.WaitIdle();
+                    Interlocked.Exchange(ref now,1800);test.Engine.CheckNow();test.WaitFor(()=>test.Engine.Current.Message=="Sesión Nauta cerrada");
+                    Assert(!test.Engine.Running&&test.Portal.Logouts==1&&test.Portal.Logins==0,"No pausó después del cierre");
+                }
+            });
+            Check("Cierre por inactividad es opcional y conserva el ajuste",delegate{
+                using(var test=new Scenario()){
+                    Assert(test.Engine.Settings.IdleMinutes==0,"Activado por defecto");
+                    test.Engine.ConfigureIdle(120);
+                    Assert(new SettingsStore(test.DirectoryPath).Load().IdleMinutes==120,"No se guardó la preferencia");
+                    test.Engine.ConfigureIdle(0);
+                    Assert(new SettingsStore(test.DirectoryPath).Load().IdleMinutes==0,"No se pudo desactivar");
+                }
+            });
+            Check("Reanudar Windows respeta la pausa y actualiza Internet y contador al vigilar",delegate{
+                using(var test=new WorkerScenario(true)){
+                    test.Engine.ResumeFromSleep();Thread.Sleep(100);
+                    Assert(!test.Engine.Running&&test.InternetChecks==0,"Encendió la vigilancia pausada");
+                    test.Engine.ImportSessionHtml(SavedOnline());
+                    test.Engine.Start();test.WaitFor(()=>test.Portal.TimeQueries>=2);test.WaitIdle();
+                    int checks=test.InternetChecks,queries=test.Portal.TimeQueries;
+                    test.Engine.ResumeFromSleep();
+                    test.WaitFor(()=>test.InternetChecks>checks&&test.Portal.TimeQueries>queries);
+                    Assert(test.Portal.Logins==0,"Despertar causó un login con Internet");
+                }
+            });
+            Check("Diagnóstico DNS requiere que fallen ambas resoluciones",delegate{
+                var dnsFailure=Connectivity.CheckCurrent((host,token)=>{throw new IOException("DNS");},ip=>null,(uri,ip,link,token)=>null,CancellationToken.None);
+                var partial=Connectivity.CheckCurrent((host,token)=>host.Contains("gstatic")?new[]{IPAddress.Loopback}:new IPAddress[0],ip=>null,(uri,ip,link,token)=>null,CancellationToken.None);
+                Assert(dnsFailure.DnsFailed&&!partial.DnsFailed,"Confunde un fallo de ruta con el DNS");
+                foreach(bool dns in new[]{false,true})using(var test=new Scenario()){
+                    test.DnsFailed=dns;test.RouterInternet=true;test.Cycle();test.Cycle();
+                    Assert(test.Engine.Current.Message==(dns?"Fallo de DNS en Windows":"Revisar salida de Windows")&&test.Portal.Logins==0,"Diagnóstico incorrecto al funcionar el router");
+                }
+            });
+            Check("Avisos sin duplicados, umbrales opcionales y recarga",delegate{
+                var policy=new TimePolicy();
+                Assert(!policy.ShouldNotify(TimeSpan.FromMinutes(61),15)&&policy.ShouldNotify(TimeSpan.FromMinutes(60),15),"Umbral de una hora");
+                Assert(!policy.ShouldNotify(TimeSpan.FromMinutes(59),15)&&policy.ShouldNotify(TimeSpan.FromMinutes(30),15),"Duplicado o falta aviso");
+                Assert(!policy.ShouldNotify(TimeSpan.FromMinutes(14),3)&&policy.ShouldNotify(TimeSpan.Zero,15),"Máscara de avisos");
+                Assert(!policy.ShouldNotify(TimeSpan.FromHours(2),15)&&policy.ShouldNotify(TimeSpan.FromMinutes(4),15)&&!policy.ShouldNotify(TimeSpan.Zero,15),"La recarga no reinicia los avisos");
+                Assert(!TimePolicy.AtReserve(TimeSpan.Zero,0)&&!TimePolicy.AtReserve(TimeSpan.Zero,27),"Reserva no válida provoca cierre");
+            });
+            Check("Avisos y reserva persisten, configuración anterior no cierra sesiones",delegate{
+                using(var test=new Scenario()){
+                    Assert(test.Engine.Settings.AlertMask==15&&test.Engine.Settings.ReserveMinutes==0,"Valores iniciales incorrectos");
+                    test.Engine.ConfigureTime(8,15);
+                    var saved=new SettingsStore(test.DirectoryPath).Load();
+                    Assert(saved.AlertMask==8&&saved.ReserveMinutes==15,"No conserva preferencias");
+                }
+            });
+            Check("Reserva solo cierra con una lectura nueva válida y deja en pausa",delegate{
+                using(var test=new WorkerScenario(true)){
+                    test.Portal.TimeAnswer="00:04:00";
+                    test.Engine.ImportSessionHtml(SavedOnline());
+                    test.Engine.ConfigureTime(15,5);
+                    test.Portal.TimeAnswer="errorop";test.Engine.Start();
+                    test.WaitFor(()=>test.Portal.TimeQueries>=2);test.WaitIdle();
+                    Assert(test.Engine.Running&&test.Portal.Logouts==0,"Cerró usando el valor anterior");
+                    test.Portal.TimeAnswer="00:05:01";test.Engine.CheckNow();test.WaitFor(()=>test.Portal.TimeQueries>=3);test.WaitIdle();
+                    Assert(test.Portal.Logouts==0,"Cerró antes del límite");
+                    test.Portal.TimeAnswer="00:05:00";test.Engine.CheckNow();
+                    test.WaitFor(()=>test.Engine.Current.Message=="Sesión Nauta cerrada");
+                    Assert(!test.Engine.Running&&test.Portal.Logouts==1&&test.Engine.Settings.ProtectedSession=="","No dejó la sesión cerrada en pausa");
+                }
+            });
+            Check("Aviso con ventana oculta no precisa interfaz ni cierre",delegate{
+                using(var test=new Scenario()){
+                    int notices=0;test.Engine.TimeNotice+=text=>notices++;
+                    test.Portal.TimeAnswer="00:03:00";test.Engine.ImportSessionHtml(SavedOnline());
+                    test.Internet=true;test.Engine.CheckNow();test.Cycle();
+                    Assert(notices==1&&test.Portal.Logouts==0&&test.Engine.Running,"Aviso perdido, duplicado o cierre involuntario");
                 }
             });
             Check("Cambio de red no inicia vigilancia pausada",delegate{
@@ -477,6 +655,8 @@ namespace NautaReconnect {
                     Assert(test.Portal.Logouts==1&&test.Portal.LoggedOut.Uuid=="12345678abcdef","No envió el cierre con la sesión capturada");
                     Assert(!test.Engine.Running&&test.Engine.Settings.ProtectedSession==""&&test.Engine.Current.Message=="Sesión Nauta cerrada","No pausó o conservó la sesión cerrada");
                     test.Engine.Start();Assert(test.Engine.Running,"No permite reanudar tras cerrar");
+                    test.Captive=CaptiveState.LoginRequired;test.Cycle();
+                    Assert(test.Portal.Logins==2,"El cierre confirmado mantiene la espera del login anterior");
                 }
             });
             Check("Cierre no confirmado conserva la sesión y queda en pausa",delegate{
@@ -497,6 +677,18 @@ namespace NautaReconnect {
             Check("Router que pide acceso a Nauta confirma la caída sin segunda espera",delegate{
                 using(var test=new Scenario()){test.Captive=CaptiveState.LoginRequired;test.Cycle();Assert(test.Portal.Logins==1,"Espera una segunda comprobación aunque el router redirige al portal");}
                 using(var test=new Scenario()){test.Captive=CaptiveState.Unknown;test.Cycle();Assert(test.Portal.Logins==0&&test.Engine.Current.Message=="Verificando caída","Un fallo dudoso inicia sesión sin confirmar");test.Cycle();Assert(test.Portal.Logins==1,"No inicia sesión tras confirmar");}
+            });
+            Check("Internet confirmado durante la consulta al router evita un login innecesario",delegate{
+                using(var test=new Scenario()){
+                    test.Internet=true;test.InternetDelayMs=Engine.EarlyRouterCheckMs+300;
+                    test.OnCaptive=token=>{
+                        token.WaitHandle.WaitOne(1500);
+                        token.ThrowIfCancellationRequested();
+                        return CaptiveState.LoginRequired;
+                    };
+                    test.Cycle();
+                    Assert(test.Portal.Logins==0&&test.Engine.Current.Light==Light.Green,"Ignoró Internet ya confirmado por otra salida");
+                }
             });
             Check("Sonda de Internet lenta: el router se consulta en paralelo",delegate{
                 using(var test=new Scenario()){
@@ -562,6 +754,23 @@ namespace NautaReconnect {
                     bool refused=false;try{test.Engine.ScheduleLogout(DateTime.Now.AddMinutes(-1));}catch(ArgumentException){refused=true;}
                     Assert(refused&&!test.Engine.ScheduledLogout.HasValue,"Admite una hora pasada");
                     test.Engine.ScheduleLogout(DateTime.Now.AddHours(1));test.Engine.ScheduleLogout(null);Assert(!test.Engine.ScheduledLogout.HasValue,"No cancela la programación");
+                }
+            });
+            Check("Reanudar cancela los reintentos del cierre programado anterior",delegate{
+                foreach(bool restart in new[]{false,true})using(var test=new Scenario()){
+                    test.Cycle();test.Cycle();
+                    test.Portal.LogoutAnswer="";
+                    test.OnCaptive=token=>{
+                        if(test.Portal.Logouts==1)throw new IOException("Red de prueba caída");
+                        return CaptiveState.LoginRequired;
+                    };
+                    test.Engine.StatusChanged+=delegate{
+                        if(restart&&test.Engine.Current.Message=="No se pudo cerrar la sesión")test.Engine.Start();
+                    };
+                    test.Engine.ScheduleLogout(DateTime.Now.AddHours(1));
+                    bool closed=test.Engine.RunScheduledLogout(DateTime.UtcNow.AddHours(2),0);
+                    if(restart)Assert(!closed&&test.Engine.Running&&test.Portal.Logouts==1&&test.Engine.Settings.ProtectedSession!="","Un reintento desconectó la sesión reanudada");
+                    else Assert(closed&&!test.Engine.Running&&test.Portal.Logouts==2,"No reintentó el cierre tras un fallo de red");
                 }
             });
             Check("Hora de cierre ya pasada hoy se programa para mañana",delegate{

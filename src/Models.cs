@@ -20,6 +20,10 @@ namespace NautaReconnect {
         public bool IndicatorPinned = false;
         public string ProtectedSession = "";
         public bool ConfirmLogout = true;
+        public int AlertMask = 15;
+        public int ReserveMinutes;
+        public int IdleMinutes;
+        public bool MeasureLoss=true;
     }
     public sealed class NetworkLink {
         public string Name;
@@ -33,6 +37,12 @@ namespace NautaReconnect {
         Telemetry Metrics {get;}
         event EventHandler StatusChanged;
         event EventHandler MetricsChanged;
+        event Action<string> TimeNotice;
+        void ConfigureTime(int alerts,int reserve);
+        void ConfigureIdle(int minutes);
+        void SetLossMonitoring(bool enabled);
+        string OutageReport();
+        void ResumeFromSleep();
         void SetAutoLogin(bool enabled);
         void Start(); void Pause(); void CheckNow();
         void SaveAccount(string user,string password); void SaveSettings();
@@ -51,6 +61,22 @@ namespace NautaReconnect {
         public DateTime AccountCheckedUtc=DateTime.MinValue;
         public string AccountNote="Consultando tiempo…";
         public bool RatesReady;
+        public int? LatencyMs;
+        public string LatencyHost;
+        public int LossSamples,LostPackets;
+        public bool LossDisabled,EchoUnavailable;
+        public string LossText{get{
+            return LossDisabled||EchoUnavailable||LossSamples<5||LostPackets==LossSamples?"—":Math.Round(100.0*LostPackets/LossSamples,MidpointRounding.AwayFromZero)+" %";
+        }}
+        public string QualityTip{get{
+            if(!LatencyMs.HasValue)return "Sin medición de conexión vigente.";
+            string tcp="Latencia TCP a "+LatencyHost+".";
+            if(LossDisabled)return tcp+" Medición ICMP desactivada.";
+            if(EchoUnavailable)return tcp+" Medición ICMP no disponible.";
+            if(LossSamples<5)return tcp+" Reuniendo muestras ICMP ("+LossSamples+"/5).";
+            if(LostPackets==LossSamples)return tcp+" Sin respuestas ICMP. El destino o la red podrían filtrar los pings.";
+            return tcp+" Pérdida ICMP estimada: "+LostPackets+" de "+LossSamples+" sin respuesta en 1,5 s.";
+        }}
         public Telemetry Copy(){return (Telemetry)MemberwiseClone();}
     }
 }

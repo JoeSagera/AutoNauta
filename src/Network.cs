@@ -10,7 +10,7 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Threading.Tasks;
 namespace NautaReconnect {
-    public sealed class PageResponse { public Uri Uri; public int Code; public string Body; }
+    public sealed class PageResponse { public Uri Uri; public int Code; public string Body; public int? ConnectMs; }
     public sealed class NetworkFailure : Exception {
         public bool Blocked, Certificate;
         public NetworkFailure(string message,Exception inner):base(message,inner) {
@@ -185,6 +185,10 @@ namespace NautaReconnect {
     public sealed class ConnectionCheck {
         public bool Connected;
         public NetworkLink Interface;
+        public bool DnsFailed;
+        public int? LatencyMs;
+        public string LatencyHost;
+        public IPAddress ProbeAddress;
     }
     public static class Connectivity {
         static readonly object probeGate=new object();
@@ -217,11 +221,13 @@ namespace NautaReconnect {
             var group=CancellationTokenSource.CreateLinkedTokenSource(token);
             Func<int,Task<ConnectionCheck>> launch=index=>Task.Factory.StartNew(()=>Probe(index,resolve,route,send,group.Token,note),CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default);
             var pending=new System.Collections.Generic.List<Task<ConnectionCheck>>{launch(0)};bool second=false;
+            int dnsFailures=0;
             try{
                 while(pending.Count>0){
                     int done=Task.WaitAny(pending.ToArray(),second?Timeout.Infinite:ProbeStaggerMs,token);
                     if(done<0){pending.Add(launch(1));second=true;continue;}
                     var finished=pending[done];pending.RemoveAt(done);
+                    if(finished.Status==TaskStatus.RanToCompletion&&finished.Result.DnsFailed)dnsFailures++;
                     if(finished.Status==TaskStatus.RanToCompletion&&finished.Result.Connected){token.ThrowIfCancellationRequested();return finished.Result;}
                     if(!second){pending.Add(launch(1));second=true;}
                 }
@@ -232,24 +238,29 @@ namespace NautaReconnect {
                 else Task.Factory.ContinueWhenAll(pending.ToArray(),all=>{foreach(var t in all){var ignored=t.Exception;}group.Dispose();},CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default);
             }
             token.ThrowIfCancellationRequested();
-            return new ConnectionCheck();
+            return new ConnectionCheck{DnsFailed=dnsFailures==2};
         }
         static ConnectionCheck Probe(int i,Func<string,CancellationToken,IPAddress[]> resolve,Func<IPAddress,NetworkLink> route,Func<Uri,IPAddress,NetworkLink,CancellationToken,PageResponse> send,CancellationToken token,Action<string> note){
             string[] urls={"https://www.gstatic.com/generate_204","https://www.msftconnecttest.com/connecttest.txt"};
             token.ThrowIfCancellationRequested();Uri uri=new Uri(urls[i]);
+            bool resolved=false;
             try{
                 foreach(var address in resolve(uri.Host,token).Where(a=>a.AddressFamily==AddressFamily.InterNetwork).Take(2)){
+                    resolved=true;
                     try{
                         token.ThrowIfCancellationRequested();var link=route(address);if(link==null)continue;
                         Remember(uri,address);
                         var response=send(uri,address,link,token);token.ThrowIfCancellationRequested();
-                        if(IsExpected(i,response.Code,response.Body)){note("Prueba "+i+": correcta");return new ConnectionCheck{Connected=true,Interface=link};}
+                        if(IsExpected(i,response.Code,response.Body)){
+                            note("Prueba "+i+": correcta");
+                            return new ConnectionCheck{Connected=true,Interface=link,LatencyMs=response.ConnectMs,LatencyHost=uri.Host,ProbeAddress=address};
+                        }
                         note("Prueba "+i+": respuesta no confirmada");
                     }catch(Exception ex){token.ThrowIfCancellationRequested();note("Prueba "+i+": "+ex.GetType().Name);}
                 }
             }catch(Exception ex){token.ThrowIfCancellationRequested();note("Prueba "+i+": "+ex.GetType().Name);}
             Networks.Addresses.Invalidate(uri.Host);
-            return new ConnectionCheck();
+            return new ConnectionCheck{DnsFailed=!resolved};
         }
         public static bool Verify(NetworkLink vpn,CancellationToken token) {
             return Verify(vpn,token,null);

@@ -26,7 +26,9 @@ namespace NautaReconnect {
             using(var tcp=new TcpClient(new IPEndPoint(link.LocalIp,0)))using(token.Register(delegate{try{tcp.Close();}catch{}})) {
                 SocketPath.Select(tcp.Client,link);
                 tcp.ReceiveTimeout=timeoutMs;tcp.SendTimeout=timeoutMs;
+                var connect=System.Diagnostics.Stopwatch.StartNew();
                 SocketPath.Connect(tcp,destination,uri.Port,token,timeoutMs);
+                connect.Stop();
                 using(var tls=new SslStream(tcp.GetStream(),false,delegate(object sender,System.Security.Cryptography.X509Certificates.X509Certificate certificate,System.Security.Cryptography.X509Certificates.X509Chain chain,SslPolicyErrors errors){
                     if(errors!=SslPolicyErrors.None){
                         string detail="Errores: "+errors;
@@ -68,7 +70,7 @@ namespace NautaReconnect {
                         }
                         byte[] content=new byte[bytes.Length-end-4];Buffer.BlockCopy(bytes,end+4,content,0,content.Length);
                         if(chunks)content=DecodeChunks(content);
-                        return new PageResponse{Uri=uri,Code=code,Body=Encoding.UTF8.GetString(content)};
+                        return new PageResponse{Uri=uri,Code=code,Body=Encoding.UTF8.GetString(content),ConnectMs=(int)Math.Max(1,connect.ElapsedMilliseconds)};
                     }
                 }
             }

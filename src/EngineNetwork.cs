@@ -4,6 +4,9 @@ using System.Threading;
 namespace NautaReconnect {
     internal sealed class EngineNetwork {
         internal Func<bool> PhysicalReady=Networks.PhysicalReady;
+        internal Func<double?> IdleSeconds=IdlePolicy.WindowsIdleSeconds;
+        internal Func<double> NowSeconds=RateMonitor.NowSeconds;
+        internal Func<IPAddress,bool?> Echo=LossMonitor.Echo;
         internal Func<PortalPage,PageResponse,string,NautaSession> CaptureSession=NautaSession.Capture;
         internal Func<CancellationToken,ConnectionCheck> Internet=token=>Connectivity.CheckCurrent(token);
         internal Func<NetworkLink> Router=Networks.Router;

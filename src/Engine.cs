@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 namespace NautaReconnect {
     public sealed class Engine:IController {
@@ -10,7 +11,15 @@ namespace NautaReconnect {
         public bool Running {get{return running;}}
         public event EventHandler StatusChanged;
         public event EventHandler MetricsChanged;
+        public event Action<string> TimeNotice;
+        readonly TimePolicy timePolicy=new TimePolicy();
+        readonly IdlePolicy idle=new IdlePolicy();
+        readonly OutageHistory history;
+        bool reserveReached;
+        int resumeRequested;
         readonly object metricsGate=new object();
+        readonly LossMonitor loss=new LossMonitor();
+        bool echoPending;
         Telemetry metrics=new Telemetry();
         readonly ServiceStatistics statistics=new ServiceStatistics();
         string phase="inicio";
@@ -20,7 +29,8 @@ namespace NautaReconnect {
         readonly Timer rateTimer,logoutTimer;
         readonly object scheduleGate=new object();
         DateTime? scheduledLogoutUtc;
-        int scheduledLogoutRunning;
+        bool scheduledLogoutRunning;
+        int startGeneration;
         volatile bool keepLogoutStatus;
         int sampling;
         int shutdownStarted,wakeDisposed,accountCheckRequested,networkCheckRequested;
@@ -42,13 +52,75 @@ namespace NautaReconnect {
         public Engine(SettingsStore value,bool preview):this(value,preview,new EngineNetwork()){}
         internal Engine(SettingsStore value,bool preview,EngineNetwork services) {
             store=value;network=services;Settings=store.Load();
+            metrics.LossDisabled=!Settings.MeasureLoss;
+            history=new OutageHistory(store.DirectoryPath);
+            if(Array.IndexOf(IdlePolicy.Choices,Settings.IdleMinutes)<0)Settings.IdleMinutes=0;
             Current=new Status(Light.Gray,"Pausado",preview?"Vista de prueba; no se realizan conexiones.":"Configura tu cuenta y pulsa Iniciar.");
             if(!preview){rates.TopologyChanged+=NetworkChanged;worker=new Thread(Loop);worker.IsBackground=true;worker.Start();rateTimer=new Timer(SampleRates,null,0,1000);logoutTimer=new Timer(ScheduleTick,null,15000,15000);}
         }
         void NetworkChanged(object sender,EventArgs args){NotifyNetworkChange();}
+        public void ResumeFromSleep(){
+            if(closing)return;
+            lock(tokenGate){idle.Reset(network.NowSeconds());Interlocked.Exchange(ref resumeRequested,1);}
+            NotifyNetworkChange();
+        }
+        public string OutageReport(){return history.Report(network.NowSeconds());}
+        public void ConfigureIdle(int minutes){
+            if(Array.IndexOf(IdlePolicy.Choices,minutes)<0)throw new ArgumentOutOfRangeException("minutes");
+            lock(cycleGate){
+                lock(settingsGate){
+                    int old=Settings.IdleMinutes;
+                    Settings.IdleMinutes=minutes;
+                    try{store.Save(Settings);}catch{Settings.IdleMinutes=old;throw;}
+                }
+                lock(tokenGate)idle.Reset(network.NowSeconds());
+            }
+            Signal();
+        }
+        bool CheckIdle(){
+            if(Settings.IdleMinutes==0)return false;
+            lock(cycleGate){
+                int generation;
+                IdleAction action;
+                lock(tokenGate){
+                    if(!running||closing||resumeRequested!=0)return false;
+                    generation=startGeneration;
+                    action=idle.Evaluate(Settings.IdleMinutes,network.NowSeconds(),network.IdleSeconds());
+                }
+                if(action==IdleAction.Warn)
+                    Notice("Cierre por inactividad en un minuto. Mueve el ratón o pulsa una tecla para seguir conectado.");
+                if(action!=IdleAction.Close)return false;
+                try{
+                    if(!TryLogout(generation,true))return false;
+                    Notice("Vigilancia en pausa por inactividad. "+Current.Message+".");
+                }catch(Exception){Notice("Inactividad. No se confirmó el cierre. Revisa la sesión en Nauta.");}
+                return true;
+            }
+        }
+        public void ConfigureTime(int alerts,int reserve){
+            if(alerts<0||alerts>15||!TimePolicy.ValidReserve(reserve))throw new ArgumentOutOfRangeException();
+            lock(cycleGate)lock(settingsGate){
+                int oldAlerts=Settings.AlertMask,oldReserve=Settings.ReserveMinutes;
+                Settings.AlertMask=alerts;Settings.ReserveMinutes=reserve;
+                try{store.Save(Settings);}
+                catch{Settings.AlertMask=oldAlerts;Settings.ReserveMinutes=oldReserve;throw;}
+                nextAccountCheck=DateTime.MinValue;
+            }
+            Signal();
+        }
+        void Notice(string text){
+            store.Log(new Status(Light.Yellow,"Tiempo Nauta",text));
+            var handler=TimeNotice;if(handler!=null)handler(text);
+        }
+        void ReadTime(TimeSpan remaining,bool sessionConfirmed){
+            reserveReached=sessionConfirmed&&TimePolicy.AtReserve(remaining,Settings.ReserveMinutes);
+            if(timePolicy.ShouldNotify(remaining,Settings.AlertMask)&&!reserveReached)
+                Notice(remaining==TimeSpan.Zero?"Nauta informa que se agotó el tiempo.":"Tiempo restante confirmado por Nauta · "+RateMonitor.TimeText(remaining));
+        }
         internal void NotifyNetworkChange(){
             if(closing)return;
             Networks.Addresses.Clear();
+            lock(metricsGate)loss.Reset(metrics);
             lock(tokenGate){
                 if(closing||!running)return;
                 Interlocked.Exchange(ref networkCheckRequested,1);
@@ -60,12 +132,61 @@ namespace NautaReconnect {
         void ReleaseWake(){if(Interlocked.Exchange(ref wakeDisposed,1)==0)wake.Dispose();}
         void SampleRates(object state){
             if(closing||Interlocked.Exchange(ref sampling,1)!=0)return;
-            try{lock(ratesGate){if(closing)return;var sample=rates.Sample(rates.ReadCached(),RateMonitor.NowSeconds());lock(metricsGate){metrics.DownloadBytesPerSecond=sample.DownloadBytesPerSecond;metrics.UploadBytesPerSecond=sample.UploadBytesPerSecond;metrics.RatesReady=sample.RatesReady;}}MetricsUpdated();}catch{}finally{Interlocked.Exchange(ref sampling,0);}
+            try{lock(ratesGate){if(closing)return;var sample=rates.Sample(rates.ReadCached(),RateMonitor.NowSeconds());lock(metricsGate){metrics.DownloadBytesPerSecond=sample.DownloadBytesPerSecond;metrics.UploadBytesPerSecond=sample.UploadBytesPerSecond;metrics.RatesReady=sample.RatesReady;}}SampleLoss();MetricsUpdated();}catch{}finally{Interlocked.Exchange(ref sampling,0);}
+        }
+        public void SetLossMonitoring(bool enabled){
+            lock(settingsGate){
+                bool old=Settings.MeasureLoss;
+                Settings.MeasureLoss=enabled;
+                try{store.Save(Settings);}catch{Settings.MeasureLoss=old;throw;}
+                lock(metricsGate){metrics.LossDisabled=!enabled;loss.Reset(metrics);}
+            }
+            MetricsUpdated();
+            if(enabled&&running)Signal();
+        }
+        internal void SampleLoss(){
+            IPAddress address;
+            int generation;
+            lock(metricsGate){
+                if(closing||!running||metrics.LossDisabled||echoPending||Current.Light!=Light.Green)return;
+                address=loss.Take(network.NowSeconds());
+                if(address==null)return;
+                generation=loss.Generation;echoPending=true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate{
+                bool? reply=null;
+                try{
+                    lock(metricsGate)if(closing||!running||generation!=loss.Generation)return;
+                    reply=network.Echo(address);
+                }catch(Exception){/* ICMP may be unavailable. Never affect login or the LED. */}
+                finally{
+                    lock(metricsGate){
+                        echoPending=false;
+                        if(running&&!closing)loss.Record(generation,reply,metrics);
+                    }
+                }
+            });
         }
         void MetricsUpdated(){var changed=MetricsChanged;if(changed!=null)changed(this,EventArgs.Empty);}
-        void Count(Func<ServiceStatistics,bool> update){bool changed;lock(metricsGate){changed=update(statistics);if(changed)statistics.Apply(metrics);}if(changed)MetricsUpdated();}
+        bool Count(Func<ServiceStatistics,bool> update){bool changed;lock(metricsGate){changed=update(statistics);if(changed)statistics.Apply(metrics);}if(changed)MetricsUpdated();return changed;}
+        void Drop(bool physical){
+            if(Count(s=>s.Drop()))history.Begin(physical,network.NowSeconds());
+        }
+        void SuspendMonitoring(){
+            Count(s=>s.Suspend());history.Finish(network.NowSeconds(),false,false);
+        }
         void BeginRecovery(){recoveryUntil=System.Diagnostics.Stopwatch.GetTimestamp()+20L*System.Diagnostics.Stopwatch.Frequency;}
-        void Connected(){retry.Healthy();loginAwaitingVerification=false;loginSucceededUntil=DateTime.MinValue;Count(s=>s.Healthy());}
+        void Connected(ConnectionCheck check){
+            retry.Healthy();loginAwaitingVerification=false;loginSucceededUntil=DateTime.MinValue;
+            int before;
+            lock(metricsGate){
+                before=statistics.AutoSuccesses;metrics.LatencyMs=check.LatencyMs;metrics.LatencyHost=check.LatencyHost;
+                if(!metrics.LossDisabled)loss.Select(check,metrics);
+            }
+            Count(s=>s.Healthy());
+            history.Finish(network.NowSeconds(),true,statistics.AutoSuccesses>before);
+            MetricsUpdated();
+        }
         public void SetAutoLogin(bool enabled){
             lock(tokenGate){if(cycle!=null)cycle.Cancel();}
             lock(cycleGate){lock(settingsGate){Settings.AutoLoginEnabled=enabled;store.Save(Settings);}}
@@ -77,6 +198,7 @@ namespace NautaReconnect {
             lock(tokenGate){
                 if(Thread.CurrentThread==worker && cycle!=null && (cycle.IsCancellationRequested||!running||closing))return;
                 if(Current.Light==light&&Current.Message==message&&Current.Detail==detail)return;
+                if(light!=Light.Green)lock(metricsGate){metrics.LatencyMs=null;metrics.LatencyHost=null;loss.Reset(metrics);}
                 updated=new Status(light,message,detail);Current=updated;
             }
             store.Log(updated);
@@ -84,15 +206,14 @@ namespace NautaReconnect {
         }
         public void Start() {
             if(closing)return;
-            keepLogoutStatus=false;
-            lock(tokenGate){running=true;retry.Failures=0;}
+            lock(tokenGate){startGeneration++;idle.Reset(network.NowSeconds());keepLogoutStatus=false;running=true;retry.Failures=0;}
             Count(s=>s.Begin());
             Set(Light.Gray,"Comprobando conexión","Verificando Internet por la salida actual antes de acceder a Nauta.");Signal();
         }
         public void Pause() {
             keepLogoutStatus=false;
             lock(tokenGate){running=false;if(cycle!=null)cycle.Cancel();}
-            lock(cycleGate){loginAwaitingVerification=false;Count(s=>s.Suspend());}
+            lock(cycleGate){loginAwaitingVerification=false;SuspendMonitoring();}
             Set(Light.Gray,"Pausando","Se detienen los intentos. Esto no cierra una sesión Nauta ya abierta.");Signal();
         }
         public void CheckNow() { if(running){Interlocked.Exchange(ref accountCheckRequested,1);Signal();}else Set(Light.Gray,"Pausado","Pulsa Iniciar para comprobar y reconectar. Pausar no cierra la sesión Nauta."); }
@@ -113,27 +234,36 @@ namespace NautaReconnect {
         }
         void ScheduleTick(object state){if(!closing)RunScheduledLogout(DateTime.UtcNow,15000);}
         internal bool RunScheduledLogout(DateTime utcNow,int retryDelay){
-            lock(scheduleGate){if(!scheduledLogoutUtc.HasValue||utcNow<scheduledLogoutUtc.Value)return false;}
-            if(Interlocked.Exchange(ref scheduledLogoutRunning,1)!=0)return false;
+            int generation;
+            lock(tokenGate)lock(scheduleGate){
+                if(scheduledLogoutRunning||!scheduledLogoutUtc.HasValue||utcNow<scheduledLogoutUtc.Value)return false;
+                scheduledLogoutRunning=true;
+                scheduledLogoutUtc=null;
+                generation=startGeneration;
+            }
             try{
-                lock(scheduleGate)scheduledLogoutUtc=null;
                 for(int attempt=1;attempt<=3&&!closing;attempt++){
-                    try{Logout();return true;}
+                    try{return TryLogout(generation);}
                     catch(ArgumentException){return false;}
                     catch(Exception){if(attempt<3&&!closing)Thread.Sleep(retryDelay);}
                 }
                 return false;
-            }finally{Interlocked.Exchange(ref scheduledLogoutRunning,0);var changed=StatusChanged;if(changed!=null)changed(this,EventArgs.Empty);}
+            }finally{lock(scheduleGate)scheduledLogoutRunning=false;var changed=StatusChanged;if(changed!=null)changed(this,EventArgs.Empty);}
         }
         // Closes the Nauta session that AutoNauta opened or linked, and pauses the
         // watch first so the automatic login does not open it again.
-        public void Logout(){
-            if(closing)return;
-            keepLogoutStatus=true;
-            lock(tokenGate){running=false;if(cycle!=null)cycle.Cancel();}
+        public void Logout(){TryLogout(null);}
+        bool TryLogout(int? scheduledGeneration,bool requireActive=false){
+            lock(tokenGate){
+                if(requireActive&&(!running||networkCheckRequested!=0||resumeRequested!=0))return false;
+                // A restart supersedes pending retries, even if the user pauses again.
+                if(closing||(scheduledGeneration.HasValue&&scheduledGeneration.Value!=startGeneration))return false;
+                keepLogoutStatus=true;
+                running=false;if(cycle!=null)cycle.Cancel();
+            }
             Signal();
             lock(cycleGate){
-                loginAwaitingVerification=false;Count(s=>s.Suspend());
+                loginAwaitingVerification=false;SuspendMonitoring();
                 string user,protectedSession,cached;lock(settingsGate){user=Settings.Username;protectedSession=Settings.ProtectedSession;cached=Settings.LastPortalIp;}
                 NautaSession session=null;
                 if(!String.IsNullOrEmpty(protectedSession)){try{session=new JavaScriptSerializer().Deserialize<NautaSession>(SettingsStore.Unprotect(protectedSession));}catch{session=null;}}
@@ -145,7 +275,7 @@ namespace NautaReconnect {
                         // The portal home always shows the login form, even while a session
                         // is open, so only the router's captive probe tells whether time runs.
                         if(session==null||!session.ValidFor(user)){
-                            if(network.Captive(router,stop.Token)==CaptiveState.LoginRequired){Closed("No había una sesión Nauta abierta","El router pide acceso a Nauta, así que no se consume tiempo. La vigilancia queda en pausa.");return;}
+                            if(network.Captive(router,stop.Token)==CaptiveState.LoginRequired){Closed("No había una sesión Nauta abierta","El router pide acceso a Nauta, así que no se consume tiempo. La vigilancia queda en pausa.");return true;}
                             Set(Light.Red,"No se pudo cerrar la sesión","AutoNauta no tiene los datos de la sesión abierta. Ciérrala desde el equipo o navegador donde se inició. La vigilancia queda en pausa.");
                             throw new ArgumentException("AutoNauta no tiene los datos de la sesión abierta, así que Nauta no le permite cerrarla. Ciérrala desde el equipo o navegador donde se inició.\n\nLa vigilancia quedó en pausa.");
                         }
@@ -155,7 +285,11 @@ namespace NautaReconnect {
                             Set(Light.Red,"Cierre de sesión no confirmado","Nauta no confirmó el cierre. La vigilancia queda en pausa; revisa la sesión en el portal.");
                             throw new ArgumentException("Nauta no confirmó el cierre de la sesión. Revisa el portal desde el navegador.\n\nLa vigilancia quedó en pausa.");
                         }
+                        // A deliberate, confirmed logout ends the previous login's cooldown.
+                        // Keep all authentication blocks and failed-attempt counters intact.
+                        retry.LastLogin=DateTime.MinValue;
                         Closed("Sesión Nauta cerrada","Ya no se consume tiempo. La vigilancia queda en pausa; pulsa Iniciar para volver a conectar.");
+                        return true;
                     }
                 }
                 // ArgumentException was already explained to the user and is never retried.
@@ -178,7 +312,7 @@ namespace NautaReconnect {
             lock(settingsGate){if(!String.IsNullOrEmpty(password)){if(password.Length>256)throw new ArgumentException("Contraseña demasiado larga.");Settings.ProtectedPassword=SettingsStore.Protect(password);}else if(String.IsNullOrEmpty(Settings.ProtectedPassword))throw new ArgumentException("Introduce la contraseña para guardar la cuenta.");
                 if(!user.Equals(Settings.Username,StringComparison.OrdinalIgnoreCase)&&String.IsNullOrEmpty(password))throw new ArgumentException("Al cambiar de usuario debes introducir su contraseña.");
                 Settings.Username=user;if(credentialsChanged)Settings.ProtectedSession="";store.Save(Settings);retry.AuthBlocked=false;retry.AuthFailures=0;retry.LastLogin=DateTime.MinValue;}
-                if(credentialsChanged){ResetAccountReading();loginAwaitingVerification=false;loginSucceededUntil=DateTime.MinValue;Count(s=>s.ForgetAuto());}else{accountQueryBlocked=false;nextAccountCheck=DateTime.MinValue;}
+                if(credentialsChanged){timePolicy.Reset();ResetAccountReading();loginAwaitingVerification=false;loginSucceededUntil=DateTime.MinValue;Count(s=>s.ForgetAuto());}else{accountQueryBlocked=false;nextAccountCheck=DateTime.MinValue;}
             }
             Set(Light.Gray,running?"Cuenta guardada":"Pausado","Cuenta guardada en esta computadora. La contraseña está protegida por Windows.");Signal();
         }
@@ -196,7 +330,8 @@ namespace NautaReconnect {
                     var response=client.GetLeftTime(session,stop.Token);var time=response.Code==200?AccountTime.ParseDuration(response.Body):null;
                     if(!time.HasValue)throw new ArgumentException("Nauta no confirmó el contador. Actualiza el tiempo en la página conectada, guárdala e inténtalo de nuevo.");
                     lock(settingsGate){Settings.ProtectedSession=SettingsStore.Protect(new JavaScriptSerializer().Serialize(session));store.Save(Settings);}
-                    accountQueryBlocked=false;nextAccountCheck=SteadyClock.UtcNow.AddSeconds(60);
+                    accountQueryBlocked=false;nextAccountCheck=Settings.ReserveMinutes>0?DateTime.MinValue:SteadyClock.UtcNow.AddSeconds(60);
+                    if(running&&Settings.ReserveMinutes==0)ReadTime(time.Value,false);
                     lock(metricsGate){metrics.Remaining=time;metrics.AccountCheckedUtc=DateTime.UtcNow;metrics.AccountNote="Contador vinculado a la sesión del navegador; se consulta cada minuto.";}
                     MetricsUpdated();
                     Count(s=>s.ForgetAuto());
@@ -210,6 +345,7 @@ namespace NautaReconnect {
             if(rateTimer!=null)rateTimer.Dispose();if(logoutTimer!=null)logoutTimer.Dispose();
             lock(ratesGate){rates.TopologyChanged-=NetworkChanged;rates.Dispose();}
             if(worker!=null&&worker.IsAlive)worker.Join(2500);
+            history.Finish(network.NowSeconds(),false,false);
             SaveSettings();if(worker==null||!worker.IsAlive)ReleaseWake();
         }
         void Loop(){
@@ -217,28 +353,46 @@ namespace NautaReconnect {
                 while(!closing){
                     if(!running){
                         if(!keepLogoutStatus)Set(Light.Gray,"Pausado","No se hacen conexiones. Una sesión Nauta que ya estaba abierta sigue activa.");wake.WaitOne();continue;}
+                    if(RunScheduledLogout(DateTime.UtcNow,15000))continue;
+                    if(CheckIdle())continue;
                     using(var token=new CancellationTokenSource()){
                         bool networkChanged;
                         lock(tokenGate){cycle=token;networkChanged=Interlocked.Exchange(ref networkCheckRequested,0)!=0;if(!running||closing)token.Cancel();}
                         lock(cycleGate){
+                        reserveReached=false;
                         try{
                             token.Token.ThrowIfCancellationRequested();
-                            if(networkChanged){
+                            bool resumed=Interlocked.Exchange(ref resumeRequested,0)!=0;
+                            if(networkChanged||resumed){
                                 BeginRecovery();
                                 retry.Failures=0;
-                                Set(Light.Yellow,"Comprobando cambio de red","La red cambió. Se verifica Internet sin esperar el intervalo habitual.");
+                                if(resumed){
+                                    nextAccountCheck=DateTime.MinValue;
+                                    Set(Light.Yellow,"Windows reanudado","Se comprueban la conexión y el tiempo de Nauta tras la suspensión.");
+                                }else Set(Light.Yellow,"Comprobando cambio de red","La red cambió. Se verifica Internet sin esperar el intervalo habitual.");
                             }
                             Cycle(token.Token);
                         }catch(OperationCanceledException){}
                         catch(NetworkFailure e){if(running&&!token.IsCancellationRequested){if(e.Blocked)Set(Light.Red,"Acceso al portal bloqueado","Windows o el software de red rechazó el acceso por el router. "+SafeError(e));else if(e.Certificate){retry.AuthBlocked=true;Set(Light.Red,"Certificado HTTPS no válido","No se enviaron credenciales. Revisa fecha y certificado del portal. "+SafeError(e));}else if(retry.AuthBlocked)Set(Light.Red,"Autenticación detenida","Tres intentos no confirmados. Revisa el portal y guarda de nuevo la cuenta. "+SafeError(e));else if(loginAwaitingVerification){BeginRecovery();Set(Light.Yellow,"Comprobando Internet tras login","Se comprueba si el intento recuperó Internet, sin repetirlo inmediatamente. "+SafeError(e));}else Set(Light.Gray,"Esperando portal","Nauta todavía no responde. Se reintentará automáticamente. "+SafeError(e));}}
                         catch(Exception e){if(running&&!token.IsCancellationRequested){if(loginAwaitingVerification){BeginRecovery();Set(Light.Yellow,"Comprobando Internet tras login","El intento necesita verificación de Internet; se reintentará la comprobación automáticamente. "+SafeError(e));}else Set(Light.Red,"No se pudo continuar",SafeError(e));}}
                         finally{lock(tokenGate){cycle=null;}}
+                        // Finish the cycle first so logout does not cancel its own status updates.
+                        if(reserveReached&&!token.IsCancellationRequested){
+                            try{
+                                if(TryLogout(null,true))Notice("Reserva de "+Settings.ReserveMinutes+" min alcanzada. Sesión cerrada y vigilancia en pausa.");
+                            }catch(Exception){Notice("Reserva alcanzada. No se confirmó el cierre. Revisa la sesión en Nauta.");}
+                        }
                         }
                     }
                     if(!running||closing)continue;
                     int delay=retry.DelaySeconds(Settings.IntervalSeconds)*1000;
                     if(retry.Failures==1||(Current.Light!=Light.Green&&System.Diagnostics.Stopwatch.GetTimestamp()<recoveryUntil))delay=Math.Min(delay,2000);
-                    wake.WaitOne(delay);
+                    // Poll inactivity during long backoffs without adding network probes.
+                    while(Settings.IdleMinutes>0&&delay>15000){
+                        if(wake.WaitOne(15000)||CheckIdle()){delay=0;break;}
+                        delay-=15000;
+                    }
+                    if(delay>0)wake.WaitOne(delay);
                 }
             }finally{if(closing)ReleaseWake();}
         }
@@ -253,23 +407,37 @@ namespace NautaReconnect {
         ConnectionCheck CheckInternet(CancellationToken token,out NetworkLink router,out CaptiveState? early){
             router=null;early=null;phase="comprobar Internet";
             var probe=CancellationTokenSource.CreateLinkedTokenSource(token);
-            var internet=System.Threading.Tasks.Task.Factory.StartNew(()=>network.Internet(probe.Token),CancellationToken.None,System.Threading.Tasks.TaskCreationOptions.None,System.Threading.Tasks.TaskScheduler.Default);
+            var internet=Task.Run(()=>network.Internet(probe.Token));
+            Task<CaptiveState> captive=null;
             try{
-                if(System.Threading.Tasks.Task.WaitAny(new System.Threading.Tasks.Task[]{internet},EarlyRouterCheckMs,token)<0){
+                if(Task.WaitAny(new Task[]{internet},EarlyRouterCheckMs,token)<0){
                     phase="comprobar router";
-                    try{router=network.Router();early=network.Captive(router,token);}
+                    try{
+                        NetworkLink link=null;
+                        captive=Task.Run(()=>{
+                            probe.Token.ThrowIfCancellationRequested();
+                            link=network.Router();
+                            return network.Captive(link,probe.Token);
+                        });
+                        Task.WaitAny(new Task[]{internet,captive},token);
+                        if(internet.Status==TaskStatus.RanToCompletion&&internet.Result.Connected)return internet.Result;
+                        Task.WaitAny(new Task[]{captive},token);
+                        early=captive.GetAwaiter().GetResult();
+                        router=link;
+                    }
                     catch(OperationCanceledException){throw;}
                     catch(Exception){token.ThrowIfCancellationRequested();router=null;early=null;}
+                    // Another adapter may have confirmed Internet while the router answered.
+                    if(internet.Status==TaskStatus.RanToCompletion&&internet.Result.Connected)return internet.Result;
                     if(early==CaptiveState.LoginRequired)return new ConnectionCheck();
                     phase="comprobar Internet";
                 }
-                System.Threading.Tasks.Task.WaitAny(new System.Threading.Tasks.Task[]{internet},Timeout.Infinite,token);
-                try{return internet.Result;}
-                catch(AggregateException error){System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.GetBaseException()).Throw();throw;}
+                Task.WaitAny(new Task[]{internet},token);
+                return internet.GetAwaiter().GetResult();
             }finally{
                 probe.Cancel();
-                if(internet.IsCompleted)probe.Dispose();
-                else internet.ContinueWith(done=>{var ignored=done.Exception;probe.Dispose();},CancellationToken.None,System.Threading.Tasks.TaskContinuationOptions.None,System.Threading.Tasks.TaskScheduler.Default);
+                Task pending=captive==null?(Task)internet:Task.WhenAll(internet,captive);
+                pending.ContinueWith(done=>{var ignored=done.Exception;probe.Dispose();},CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
             }
         }
         void Cycle(CancellationToken token){
@@ -278,14 +446,14 @@ namespace NautaReconnect {
             if(!network.PhysicalReady()){
                 token.ThrowIfCancellationRequested();
                 retry.Failures=0;
-                Count(s=>s.Drop());
+                Drop(true);
                 Set(Light.Yellow,"Sin conexión de red","No hay un enlace Ethernet o Wi-Fi con IPv4 y puerta de enlace disponibles. Se espera al cable, Wi-Fi o configuración de red; no se envía login.");
                 return;
             }
             NetworkLink router;CaptiveState? early;
             var connection=CheckInternet(token,out router,out early);
             token.ThrowIfCancellationRequested();
-            if(connection.Connected){Connected();Set(Light.Green,"Internet conectado","Conexión comprobada a través de "+connection.Interface.Name+". El programa permanece esperando.");RefreshAccount(token);return;}
+            if(connection.Connected){Connected(connection);Set(Light.Green,"Internet conectado","Conexión comprobada a través de "+connection.Interface.Name+". El programa permanece esperando.");RefreshAccount(token);return;}
             if(SteadyClock.UtcNow<loginSucceededUntil){Set(Light.Yellow,"Nauta conectado; esperando Internet","Nauta confirmó el login. Se verifica la salida actual sin repetir el acceso ni descartar el contador.");return;}
             if(!retry.ConfirmFailure()&&early!=CaptiveState.LoginRequired){
                 // A redirect to the Nauta portal from the router itself already
@@ -296,22 +464,38 @@ namespace NautaReconnect {
                     catch(OperationCanceledException){throw;}
                     catch(Exception){token.ThrowIfCancellationRequested();router=null;early=null;}
                 }
-                if(early!=CaptiveState.LoginRequired){Set(Light.Gray,"Verificando caída","Primer fallo de conectividad; esperando una segunda comprobación. "+(early.HasValue?network.CaptiveDetail():"Router: no se pudo consultar."));return;}
+                if(early!=CaptiveState.LoginRequired){
+                    string reason=connection.DnsFailed?"DNS no devolvió direcciones IPv4 para ninguna de las dos pruebas. ":"Primer fallo de conectividad. ";
+                    Set(Light.Gray,"Verificando caída",reason+"Se repetirá la comprobación. "+(early.HasValue?network.CaptiveDetail():"Router: no se pudo consultar."));return;
+                }
             }
-            Count(s=>s.Drop());
+            Drop(false);
             token.ThrowIfCancellationRequested();
-            phase="consultar portal";if(router==null)router=network.Router();string cached;lock(settingsGate)cached=Settings.LastPortalIp;
+            phase="localizar router";
+            if(router==null){
+                try{router=network.Router();}
+                catch(InvalidOperationException){token.ThrowIfCancellationRequested();Set(Light.Yellow,"Router no disponible","Comprueba el cable o Wi-Fi y la puerta de enlace IPv4. Se volverá a buscar el router.");return;}
+            }
+            string cached;lock(settingsGate)cached=Settings.LastPortalIp;
             CaptiveState access=early??network.Captive(router,token);
-            if(!EngineNetwork.InspectPortal(access,()=>network.RouterInternet(router,token))){Set(Light.Yellow,"Esperando conexión","El router tiene Internet. Se espera a que la salida del sistema vuelva a responder sin iniciar sesión en Nauta.");RefreshAccount(token);return;}
+            if(!EngineNetwork.InspectPortal(access,()=>network.RouterInternet(router,token))){
+                if(connection.DnsFailed)Set(Light.Yellow,"Fallo de DNS en Windows","El router tiene Internet, pero Windows no resolvió las dos pruebas IPv4. Revisa el DNS del adaptador y de la VPN.");
+                else Set(Light.Yellow,"Revisar salida de Windows","El router tiene Internet. Las dos pruebas por Windows fallaron. Revisa la VPN, el cortafuegos y el adaptador activo. Se seguirá comprobando sin repetir el login.");
+                RefreshAccount(token);return;
+            }
             // Missing HTTP redirection does not rule out Nauta. After failed public
             // probes, inspect the authenticated HTTPS portal before deciding to login.
-            IPAddress address=network.PortalAddress(router,cached,token);
+            phase="resolver portal";
+            IPAddress address;
+            try{address=network.PortalAddress(router,cached,token);}
+            catch(IOException){token.ThrowIfCancellationRequested();Set(Light.Yellow,"DNS del portal no disponible","El router no resolvió el portal Nauta y no hay una dirección guardada utilizable. Se reintentará automáticamente.");return;}
+            phase="consultar portal";
             lock(settingsGate){if(Settings.LastPortalIp!=address.ToString()){Settings.LastPortalIp=address.ToString();store.Save(Settings);}}
             token.ThrowIfCancellationRequested();
             var client=network.Client(router,address);var response=client.Get(token);
             if(response.Code<200||response.Code>=300){Set(Light.Red,"Error del portal","El portal respondió HTTP "+response.Code+". Se volverá a comprobar sin enviar credenciales.");return;}
             var page=PortalParser.Parse(response.Body,response.Uri);
-            if(page.Connected){Set(Light.Yellow,"Esperando conexión","Nauta informa que la sesión está abierta. Se espera a recuperar Internet sin volver a autenticar.");RefreshAccount(token);return;}
+            if(page.Connected){Set(Light.Yellow,"Sesión abierta sin Internet","Nauta confirma la sesión. Comprueba la línea y la salida de la VPN. La vigilancia continúa sin volver a autenticar.");RefreshAccount(token);return;}
             if(page.SessionInUse){Set(Light.Yellow,"Sesión Nauta en uso","Se espera a que Nauta libere la sesión, sin bloquear permanentemente la cuenta.");return;}
             if(!page.Login){if(page.Fatal)retry.AuthBlocked=true;Set(Light.Red,"Error del portal",page.Error);return;}
             // After the accepted-login grace period, a new login requirement must
@@ -347,7 +531,7 @@ namespace NautaReconnect {
             }catch(OperationCanceledException){throw;}
             catch(Exception e){token.ThrowIfCancellationRequested();lock(metricsGate)metrics.AccountNote="No se pudo guardar el contador. "+SafeError(e);MetricsUpdated();Set(Light.Yellow,"Contador pendiente","El contador no impide verificar Internet. "+SafeError(e));}
             phase="verificar Internet tras login";var restored=network.Internet(token);token.ThrowIfCancellationRequested();
-            if(restored.Connected){Connected();Set(Light.Green,"Internet recuperado","Acceso a Internet comprobado después de iniciar sesión en Nauta.");RefreshAccount(token);return;}
+            if(restored.Connected){Connected(restored);Set(Light.Green,"Internet recuperado","Acceso a Internet comprobado después de iniciar sesión en Nauta.");RefreshAccount(token);return;}
             if(answer.Connected){Set(Light.Yellow,"Nauta conectado; esperando Internet","La sesión está abierta. El verde aparecerá cuando se confirme el acceso a Internet.");}
             else {loginAwaitingVerification=false;Count(s=>s.ForgetAuto());retry.AuthenticationFailed();Set(Light.Red,"Inicio de sesión no confirmado",retry.AuthBlocked?"Tres intentos no confirmados. Revisa el portal y guarda nuevamente la cuenta antes de continuar.":"El portal devolvió el formulario de acceso. No se confirmó la reconexión; se esperará antes de reintentar.");}
         }
@@ -363,7 +547,11 @@ namespace NautaReconnect {
                     NautaSession session=null;try{session=new JavaScriptSerializer().Deserialize<NautaSession>(SettingsStore.Unprotect(protectedSession));}catch{}
                     if(session!=null&&session.ValidFor(user)){
                         var left=client.GetLeftTime(session,token);var duration=left.Code==200?AccountTime.ParseDuration(left.Body):null;
-                        if(duration.HasValue){lock(metricsGate){metrics.Remaining=duration;metrics.AccountCheckedUtc=DateTime.UtcNow;metrics.AccountNote="Tiempo confirmado por Nauta; se actualiza cada minuto.";}MetricsUpdated();return;}
+                        if(duration.HasValue){
+                            token.ThrowIfCancellationRequested();
+                            lock(metricsGate){metrics.Remaining=duration;metrics.AccountCheckedUtc=DateTime.UtcNow;metrics.AccountNote="Tiempo confirmado por Nauta; se actualiza cada minuto.";}
+                            ReadTime(duration.Value,true);MetricsUpdated();return;
+                        }
                         if(!AccountTime.SessionExpired(left.Code,left.Body))throw new IOException("No se pudo actualizar el contador de la sesión.");
                     }
                     lock(settingsGate){Settings.ProtectedSession="";store.Save(Settings);}lock(metricsGate)metrics.Remaining=null;
@@ -378,6 +566,7 @@ namespace NautaReconnect {
                 }
                 if(info.Code!=200)throw new InvalidOperationException("La consulta de cuenta no respondió correctamente.");
                 var reading=AccountTime.Parse(info.Body);accountQueryBlocked=reading.CredentialsRejected;
+                if(reading.Remaining.HasValue)ReadTime(reading.Remaining.Value,false);
                 if(!reading.Remaining.HasValue)nextAccountCheck=DateTime.MaxValue;
                 lock(metricsGate){metrics.Remaining=reading.Remaining;metrics.Credit=reading.Credit;metrics.AccountCheckedUtc=DateTime.UtcNow;metrics.AccountNote=reading.Note;}MetricsUpdated();
             }catch(OperationCanceledException){throw;}

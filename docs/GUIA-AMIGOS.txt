@@ -1,4 +1,4 @@
-AUTONAUTA 2.4.7 — BETA PARA WINDOWS X64
+AUTONAUTA 2.6.1 — BETA PARA WINDOWS X64
 
 Programa portátil para vigilar Nauta Hogar y volver a iniciar sesión cuando
 el portal confirma que se necesita acceso. No requiere instalador.
@@ -21,7 +21,7 @@ para actualizar su ruta de inicio. No requiere permisos de administrador.
 Salir lo cierra ahora; no desactiva su próximo inicio con Windows.
 
 COMPATIBILIDAD
-La versión actual se probó en Windows 11 x64, con Nauta Hogar.
+Preparado para Windows 11 x64 con Nauta Hogar.
 Requiere .NET Framework 4.8. Windows 10 x64 no se validó con esta entrega.
 No requiere VPN. Verifica Internet por la salida que usa Windows y accede
 al portal Nauta por la interfaz del router. No cambia las rutas del sistema.
@@ -37,7 +37,8 @@ pequeña muesca. Pasa el mouse por ella para ver el tiempo y las velocidades;
 al retirar el mouse se esconde de nuevo. En amarillo, rojo o gris vuelve
 el LED completo a la posición donde lo dejaste.
 La chincheta mantiene la barra abierta. Arrastra el LED para moverlo.
-Cuando está fijada y retiras el mouse, quedan solo LED, horas y velocidades;
+Cuando está fijada y retiras el mouse, quedan el LED, las horas, las
+velocidades, la latencia y la pérdida estimada de paquetes.
 AUTO/MAN y la chincheta reaparecen al pasar por encima.
 El indicador recupera su prioridad cuando otra ventana lo tapa, sin quitarle
 el foco a la aplicación activa. En juegos, usa ventana sin bordes si el modo
@@ -62,6 +63,71 @@ Preguntar antes de cerrar sesión, en el menú del LED.
 Programar elige una hora para cerrarla sola, por ejemplo al acostarte.
 Si la hora ya pasó hoy, se usa la de mañana. La computadora debe seguir
 encendida y sin suspender, y la hora se olvida al cerrar AutoNauta.
+
+AVISOS Y RESERVA DE TIEMPO
+Haz clic derecho en el LED y abre Avisos y reserva de tiempo. Puedes activar
+o quitar cada aviso de 60, 30, 15 o 5 minutos. Windows puede silenciarlos.
+También se guardan en el registro completo. Si la primera lectura ya está
+por debajo de varios límites, recibirás un solo aviso.
+
+El cierre por reserva viene desactivado. Para conservar tiempo, selecciona
+Cerrar al quedar y confirma el límite. Con la vigilancia activa, AutoNauta
+intentará cerrar y pausar cuando el contador de una sesión propia o vinculada
+confirme ese tiempo o menos. La preferencia se conserva al reiniciar.
+Para volver a usar los minutos reservados, elige Sin cierre por reserva
+antes de pulsar Iniciar. Si falla el cierre, comprueba la sesión en Nauta.
+El límite es aproximado. Depende de la consulta periódica y de la red.
+En pausa, en suspensión o sin contador confirmado no funciona la reserva.
+
+AL DESPERTAR Y SI FALLA INTERNET
+Al reanudar Windows se comprueba la conexión si la vigilancia estaba activa.
+Si Windows no resuelve las pruebas pero el router tiene Internet, revisa el
+DNS del adaptador. Si falla la salida de Windows, revisa la VPN y el
+cortafuegos. AutoNauta no modifica la red. Si la sesión sigue abierta sin
+Internet, comprueba la línea. Pausar por sí solo no detiene el consumo.
+
+LATENCIA TCP
+La ventana muestra en milisegundos cuánto tardó en abrirse la conexión TCP
+de la última prueba de Internet correcta. Pasa el ratón por la cifra para
+ver el servidor. La medición aprovecha las consultas habituales. Puede
+variar con la VPN y con el destino. El ping de un juego puede ser distinto.
+El guion indica que no hay una medición vigente. La barra expandida y la
+fijada muestran esta cifra junto a TCP.
+
+PÉRDIDA ESTIMADA DE PAQUETES
+Pérd. indica el porcentaje de pings ICMP sin respuesta en 1,5 segundos.
+Se usa la IP de la última prueba HTTPS correcta, solo con Internet confirmado
+y la vigilancia activa. Hay como máximo un ping cada 5 segundos. Se muestran
+las últimas 20 muestras válidas, a partir de 5 y con al menos una respuesta.
+Al cambiar de destino o de red se empieza de nuevo.
+
+El guion puede indicar que faltan muestras, que el destino filtra ICMP o que
+se desactivó la medición. Pasa el ratón sobre las cifras para ver el detalle.
+Un ping sin respuesta no provoca reconexiones. El resultado es orientativo
+y puede diferir del que muestra tu juego. Para evitar este tráfico adicional,
+desmarca Medir pérdida de paquetes (ICMP) en el menú del LED.
+
+HISTORIAL DE INTERRUPCIONES
+Pulsa Historial junto a Esta ejecución o abre el menú del LED. Se conservan
+las últimas 100 caídas confirmadas después de haber tenido Internet.
+La duración se cuenta desde la detección hasta confirmar la recuperación.
+Se distingue la pérdida del enlace físico de los fallos de salida a Internet.
+Una pausa o cierre de AutoNauta termina el seguimiento sin sumar recuperación.
+Si el equipo se apaga repentinamente, el episodio queda sin duración conocida.
+Las fechas usan la hora local. El archivo interrupciones.tsv está en la
+carpeta de configuración. No incluye cuenta, IP ni datos de la sesión.
+
+CIERRE POR INACTIVIDAD
+Desactivado al instalar. En el menú del LED puedes elegir 15, 30, 60 o
+120 minutos. Esta preferencia se guarda. Con vigilancia activa, AutoNauta
+consulta el tiempo sin entrada de teclado o ratón que informa Windows.
+Ver vídeos, descargar o jugar con mando puede contar como inactividad.
+Se envía un aviso al menos un minuto antes del intento de cierre.
+Windows puede silenciarlo. Mueve el ratón o pulsa una tecla durante el
+aviso para cancelar. El plazo comienza de nuevo al reanudar Windows.
+Al llegar al límite se pausa la vigilancia y se intenta cerrar la sesión.
+Solo se puede cerrar una sesión propia o vinculada. Si el cierre falla,
+comprueba la sesión en el portal. Para volver a conectar pulsa Iniciar.
 
 TIEMPO Y VELOCIDADES
 Si la sesión se inició desde Chrome, pulsa Actualizar en la página de Nauta,
@@ -88,9 +154,8 @@ archivo principal, AutoNauta abre con la copia del último guardado completo.
 Eliminar cuenta borra la cuenta de los dos archivos.
 
 ALCANCE DE LA BETA
-Se comprobó el núcleo con pruebas locales, la interfaz y el contador en una
-sesión real de Nauta Hogar. El usuario confirmó una reconexión automática
-real y que el LED se ve encima de BF6 en su configuración. Sigue siendo beta;
+La versión 2.6.1 se comprobó con datos ficticios. Las pruebas con una sesión
+real de Nauta Hogar corresponden a versiones anteriores. Sigue siendo beta,
 no se garantiza la recuperación de cualquier caída o cambio del portal.
 No repara una línea ADSL sin señal.
 El programa no está afiliado a ETECSA ni a proveedores de VPN.

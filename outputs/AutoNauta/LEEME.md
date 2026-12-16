@@ -1,6 +1,6 @@
 # AutoNauta
 
-Entrega actual: **2.4.7.0**, beta con [cierre de sesión Nauta y reacción más rápida](../../docs/CIERRE-SESION-2.4.7.md): **Cerrar sesión** y **Programar** en la ventana, la barra y el menú, y login en unos 2 s cuando el router pide acceso. Incluye las [mejoras de robustez de 2.4.6](../../docs/ROBUSTEZ-2.4.6.md). Mantiene la versión visible y el inicio con Windows activado por defecto. Conserva las correcciones de seguridad, la prioridad del indicador, la barra compacta y reconexión. Guía pública: [GUIA-AMIGOS.txt](../../docs/GUIA-AMIGOS.txt). Revisión de Sol: [REVISION-SOL61-2.4.4.md](../../docs/REVISION-SOL61-2.4.4.md).
+**AutoNauta 2.6.1.0 beta** incluye latencia TCP y pérdida ICMP estimada en la barra, historial de interrupciones y cierre opcional por inactividad. Consulta las [notas de la versión](../../docs/releases/v2.6.1.md) y la [guía de uso](../../docs/GUIA-AMIGOS.txt).
 
 ## Empezar
 

@@ -2,9 +2,9 @@
 
 **Reconexión automática de Nauta Hogar para Windows**, con un indicador discreto, tiempo restante de la cuenta y velocidades de subida y bajada del equipo.
 
-[Descargar AutoNauta 2.4.7 beta](https://github.com/JoeSagera/AutoNauta/releases/tag/v2.4.7) · [Guía de uso](docs/GUIA-AMIGOS.txt) · [Seguridad](SECURITY.md) · [Licencia MIT](LICENSE)
+[Novedades de 2.6.1 beta](docs/releases/v2.6.1.md) · [Descargas publicadas](https://github.com/JoeSagera/AutoNauta/releases) · [Guía de uso](docs/GUIA-AMIGOS.txt) · [Seguridad](SECURITY.md) · [Licencia MIT](LICENSE)
 
-![Barra flotante con información y controles](outputs/AutoNauta/barra-fijada-2.4.1/ui-pinned-controls-izquierda.png)
+![Barra expandida con datos simulados de latencia y pérdida](outputs/AutoNauta/barra-2.6.1.png)
 
 <details>
 <summary>Ver la ventana principal (datos ficticios)</summary>
@@ -15,14 +15,14 @@
 
 ## Empezar
 
-1. Descarga **AutoNauta-v2.4.7-windows-x64.zip** desde la Release. Los enlaces «Source code» son el código fuente, no el programa listo para abrir.
+1. Descarga el ZIP de Windows x64 de la versión publicada que elijas. El paquete de esta compilación se llama **AutoNauta-v2.6.1-windows-x64.zip**. Los enlaces «Source code» son el código fuente, no el programa listo para abrir.
 2. Extrae el ZIP completo y abre `AutoNauta.exe`. Es portátil y no necesita permisos de administrador.
 3. Introduce tu propia cuenta de navegación terminada en `@nauta.com.cu` y su contraseña; pulsa **Guardar cuenta** y después **Iniciar**.
 4. Minimiza o cierra la ventana con la X: el indicador y la vigilancia siguen funcionando. Para cerrar el programa, elige **Salir**.
 
 Para actualizar, sal de la versión anterior y sustituye el ejecutable. Tus datos y preferencias están fuera de la carpeta del programa. Los contadores de esta ejecución se reinician al volver a abrirlo.
 
-La Release **2.4.7 beta** es la versión actual. La 2.4.7 añade [cierre de sesión Nauta y una reacción más rápida](docs/CIERRE-SESION-2.4.7.md): **Cerrar sesión** deja de consumir tiempo y pausa la vigilancia, **Programar** lo hace a una hora elegida, y cuando el router pide acceso el login llega en unos 2 segundos en lugar de casi un minuto. La 2.4.6 [mejora la robustez](docs/ROBUSTEZ-2.4.6.md): la configuración conserva una copia de respaldo para sobrevivir a un apagón, los plazos de reintento no dependen de la hora de Windows y el portal se consulta por el adaptador físico aunque haya una VPN con adaptador virtual. Desde 2.4.5, la versión aparece en el título y **Iniciar con Windows** está habilitado por defecto. Al iniciar sesión en Windows abre solo el indicador y activa la vigilancia conservando AUTO/MAN. Puedes desactivarlo en la ventana o en el menú del LED. Extrae el programa a una carpeta permanente; si lo mueves, vuelve a abrirlo para actualizar la ruta de inicio.
+**AutoNauta 2.6.1 beta** muestra la latencia TCP y la pérdida ICMP estimada en la ventana y en la barra expandida o fijada. El menú del LED permite desactivar los pings. **Historial** guarda las últimas 100 caídas. El menú del LED permite activar **Cierre por inactividad** tras 15, 30, 60 o 120 minutos. Viene desactivado porque ver vídeos, descargar o jugar solo con mando puede contar como inactividad. Consulta las [notas de la versión](docs/releases/v2.6.1.md).
 
 ## Qué hace
 
@@ -47,7 +47,7 @@ La actividad se puede copiar con **Copiar actividad** o Ctrl+C. Ctrl+A seleccion
 
 ## Compatibilidad y límites
 
-Probado con **Windows 11 x64 y Nauta Hogar**. Requiere .NET Framework 4.8; Windows 10 x64 no se ha validado con esta entrega. No requiere VPN y no modifica rutas ni conecta/desconecta tu VPN. Un cliente VPN o un cortafuegos que bloquee el portal puede impedir la reconexión.
+Las versiones anteriores se probaron con **Windows 11 x64 y Nauta Hogar**. La validación de 2.6.1 usa datos ficticios. Requiere .NET Framework 4.8; Windows 10 x64 no se ha validado con esta entrega. No requiere VPN y no modifica rutas ni conecta/desconecta tu VPN. Un cliente VPN o un cortafuegos que bloquee el portal puede impedir la reconexión.
 
 No repara una línea ADSL sin señal ni añade saldo. Mientras la sesión esté abierta, Nauta consume tiempo; AutoNauta solo deja de consumirlo si cierras la sesión. Es una **beta**: hubo reconexión automática real y contador confirmado por el usuario, además de pruebas locales; no es una garantía de funcionamiento ante cualquier caída o cambio del portal.
 

@@ -18,6 +18,12 @@ namespace NautaReconnect
         readonly MainWindow main;
         readonly IndicatorForm indicator;
         readonly NotifyIcon tray;
+        readonly ToolStripMenuItem timeMenu=new ToolStripMenuItem("Avisos y reserva de tiempo");
+        readonly ToolStripMenuItem idleMenu=new ToolStripMenuItem("Cierre por inactividad");
+        readonly ToolStripMenuItem lossMenu=new ToolStripMenuItem("Medir pérdida de paquetes (ICMP)");
+        string latencyTip;
+        readonly List<ToolStripMenuItem> alertOptions=new List<ToolStripMenuItem>();
+        readonly List<ToolStripMenuItem> reserveOptions=new List<ToolStripMenuItem>();
         readonly ContextMenuStrip menu;
         readonly ToolStripMenuItem toggleMenu, checkMenu,automaticMenu,pinnedMenu,restoreIndicatorMenu,startupMenu,logoutMenu,scheduleMenu,confirmLogoutMenu;
         readonly WindowsStartup startup;
@@ -48,7 +54,7 @@ namespace NautaReconnect
             if (preview) {
                 Theme.OverrideScale(Environment.GetEnvironmentVariable("AUTONAUTA_UI_SCALE"));
                 // The preview never reads the network: fixed example values show the layout.
-                previewMetrics = new Telemetry { Remaining = TimeSpan.FromMinutes(125 * 60 + 9), DownloadBytesPerSecond = 250000, UploadBytesPerSecond = 37500, RatesReady = true, AccountCheckedUtc = DateTime.UtcNow, AccountNote = "Datos de ejemplo de la vista previa.",ServiceStartedUtc=DateTime.UtcNow.AddHours(-2),ConnectionDrops=5,ConnectionRecoveries=4,AutoLoginAttempts=3,AutoLoginSuccesses=2 };
+                previewMetrics = new Telemetry { LatencyMs=84,LossSamples=20,LostPackets=1,LatencyHost="www.gstatic.com",Remaining = TimeSpan.FromMinutes(125 * 60 + 9), DownloadBytesPerSecond = 250000, UploadBytesPerSecond = 37500, RatesReady = true, AccountCheckedUtc = DateTime.UtcNow, AccountNote = "Datos de ejemplo de la vista previa.",ServiceStartedUtc=DateTime.UtcNow.AddHours(-2),ConnectionDrops=5,ConnectionRecoveries=4,AutoLoginAttempts=3,AutoLoginSuccesses=2 };
             }
             main = new MainWindow(preview);
             main.FormClosing += delegate(object sender, FormClosingEventArgs e) {
@@ -66,6 +72,15 @@ namespace NautaReconnect
             checkMenu = new ToolStripMenuItem("Comprobar ahora"); checkMenu.Click += delegate { RunCommand(delegate { controller.CheckNow(); },null); }; menu.Items.Add(checkMenu);
             logoutMenu=new ToolStripMenuItem("Cerrar sesión Nauta y pausar");logoutMenu.Click+=delegate{LogoutNow();};menu.Items.Add(logoutMenu);
             scheduleMenu=new ToolStripMenuItem("Programar cierre de sesión…");scheduleMenu.Click+=delegate{ScheduleLogout();};menu.Items.Add(scheduleMenu);
+            BuildTimeMenu();menu.Items.Add(timeMenu);
+            idleMenu.DropDown.BackColor=Palette.Raised;
+            idleMenu.DropDown.ForeColor=Palette.Text;
+            idleMenu.DropDown.Renderer=new MenuRenderer();
+            foreach(int minutes in IdlePolicy.Choices)AddIdleOption(minutes);
+            menu.Items.Add(idleMenu);
+            menu.Items.Add("Historial de interrupciones…",null,delegate{ShowHistory();});
+            lossMenu.Click+=delegate{RunCommand(delegate{controller.SetLossMonitoring(!controller.Settings.MeasureLoss);},null);};
+            menu.Items.Add(lossMenu);
             confirmLogoutMenu=new ToolStripMenuItem("Preguntar antes de cerrar sesión"){Checked=controller.Settings.ConfirmLogout};
             confirmLogoutMenu.Click+=delegate{bool ask=!controller.Settings.ConfirmLogout;RunCommand(delegate{controller.Settings.ConfirmLogout=ask;controller.SaveSettings();},delegate{confirmLogoutMenu.Checked=ask;});};menu.Items.Add(confirmLogoutMenu);
             menu.Items.Add(new ToolStripSeparator());
@@ -84,6 +99,7 @@ namespace NautaReconnect
             main.Minimize.Click += delegate { HideMain(); }; main.Exit.Click += delegate { ExitRequested(); }; main.Toggle.Click += delegate { ToggleRunning(); };
             main.Check.Click += delegate { RunCommand(delegate { controller.CheckNow(); },null); }; main.Save.Click += delegate { SaveAccount(); };
             main.CopyActivity.Click+=delegate{main.Log.Copy(true);};
+            main.History.Click+=delegate{ShowHistory();};
             main.Log.FullLogRequested+=delegate{try{string path=Path.Combine(Program.DataPath,"eventos.log");main.Log.ShowText("Registro completo",preview?"Vista previa: no se lee el registro personal.":File.Exists(path)?SafeText(File.ReadAllText(path)):"Todavía no hay un registro guardado.");}catch(IOException){MessageBox.Show(main,"No se pudo leer el registro. Inténtalo de nuevo.","Actividad",MessageBoxButtons.OK,MessageBoxIcon.Information);}};
             main.Automatic.Click+=delegate{ToggleAutomatic();};
             main.Startup.Click+=delegate{ToggleStartup();};
@@ -99,9 +115,59 @@ namespace NautaReconnect
             username.TextChanged += edited; password.TextChanged += edited;
             // Create a dispatch handle before subscribing to worker status events.
             IntPtr handle = main.Handle; controller.StatusChanged += StatusChanged;controller.MetricsChanged+=MetricsChanged;
+            controller.TimeNotice+=ShowTimeNotice;
+            if(!preview)Microsoft.Win32.SystemEvents.PowerModeChanged+=PowerChanged;
             ApplyStatus(controller.Current);ApplyMetrics(CurrentMetrics()); RefreshAccount(); RefreshActions(); tray.Visible = true; indicator.Show(); main.FitToContent(); if(!background)main.Show();ApplyMetrics(CurrentMetrics());
             // Preview only: an example green state to try the lateral notch with the real mouse.
             if (preview && String.Equals(Environment.GetEnvironmentVariable("AUTONAUTA_PREVIEW_STATE"),"verde",StringComparison.OrdinalIgnoreCase)) ApplyStatus(new Status(Light.Green,"Internet conectado","Vista previa: estado de ejemplo, sin red."));
+        }
+        void PowerChanged(object sender,Microsoft.Win32.PowerModeChangedEventArgs e){
+            if(!exiting&&e.Mode==Microsoft.Win32.PowerModes.Resume)controller.ResumeFromSleep();
+        }
+        void ShowTimeNotice(string message){
+            Post(delegate{if(!exiting)tray.ShowBalloonTip(10000,"AutoNauta · Tiempo Nauta",message,ToolTipIcon.Warning);});
+        }
+        void ShowHistory(){
+            main.Log.ShowText("Historial de interrupciones · AutoNauta",controller.OutageReport());
+        }
+        void AddIdleOption(int minutes){
+            var option=new ToolStripMenuItem(minutes==0?"Desactivado":"Cerrar tras "+minutes+" min"){Tag=minutes};
+            option.Click+=delegate{
+                if(minutes==controller.Settings.IdleMinutes||preview)return;
+                if(minutes>0&&MessageBox.Show("Tras "+minutes+" minutos sin usar el teclado o el ratón, AutoNauta intentará cerrar la sesión y pausará la vigilancia. También cuenta el tiempo viendo vídeos, descargando o usando solo un mando. Windows puede silenciar el aviso previo. La opción se conservará al reiniciar. ¿Activarla?","Cierre por inactividad",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                RunCommand(delegate{controller.ConfigureIdle(minutes);},null,delegate(Exception error){
+                    MessageBox.Show("No se pudo guardar el límite de inactividad. Se conserva el ajuste anterior.","AutoNauta");
+                });
+            };
+            idleMenu.DropDownItems.Add(option);
+        }
+        void BuildTimeMenu(){
+            timeMenu.DropDown.BackColor=Palette.Raised;
+            timeMenu.DropDown.ForeColor=Palette.Text;
+            timeMenu.DropDown.Renderer=new MenuRenderer();
+            for(int i=0;i<TimePolicy.Minutes.Length;i++){
+                int bit=1<<i;
+                var item=new ToolStripMenuItem("Avisar al quedar "+TimePolicy.Minutes[i]+" min");
+                item.Click+=delegate{ChangeTime(controller.Settings.AlertMask^bit,controller.Settings.ReserveMinutes);};
+                alertOptions.Add(item);timeMenu.DropDownItems.Add(item);
+            }
+            timeMenu.DropDownItems.Add(new ToolStripSeparator());
+            AddReserve(0);
+            foreach(int minutes in TimePolicy.Minutes)AddReserve(minutes);
+        }
+        void AddReserve(int minutes){
+            var item=new ToolStripMenuItem(minutes==0?"Sin cierre por reserva":"Cerrar al quedar "+minutes+" min"){Tag=minutes};
+            item.Click+=delegate{
+                if(minutes==controller.Settings.ReserveMinutes)return;
+                if(minutes>0&&MessageBox.Show("Con la vigilancia activa, AutoNauta cerrará la sesión y pausará cuando Nauta confirme que quedan "+minutes+" minutos o menos. Esta opción seguirá activa al reiniciar y puede cerrar la sesión en la próxima consulta. ¿Activarla?","Reserva de tiempo",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                ChangeTime(controller.Settings.AlertMask,minutes);
+            };
+            reserveOptions.Add(item);timeMenu.DropDownItems.Add(item);
+        }
+        void ChangeTime(int mask,int reserve){
+            RunCommand(delegate{controller.ConfigureTime(mask,reserve);},null,delegate(Exception error){
+                MessageBox.Show("No se pudieron guardar los avisos. Se conserva la configuración anterior.","AutoNauta");
+            });
         }
         Telemetry CurrentMetrics() { return preview ? previewMetrics.Copy() : controller.Metrics; }
         void StatusChanged(object sender,EventArgs e) { Post(delegate { if (!exiting) { ApplyStatus(controller.Current); RefreshActions(); } }); }
@@ -112,6 +178,9 @@ namespace NautaReconnect
         void RefreshMetricsVisibility(){metricsVisible=main.Visible||indicator.Expanded;}
         void ApplyMetrics(Telemetry data){
             if(main.Visible){
+                Theme.SetText(main.Latency,"TCP "+(data.LatencyMs.HasValue?data.LatencyMs.Value+" ms":"—")+"   ·   Pérdida "+data.LossText);
+                string tip=data.QualityTip;
+                if(tip!=latencyTip){latencyTip=tip;main.Tips.SetToolTip(main.Latency,tip);}
                 bool known = data.Remaining.HasValue;
                 Theme.SetText(main.TimeValue,known ? RateMonitor.TimeText(data.Remaining) : "No disponible");
                 Color timeColor = known ? Palette.Text : Palette.Secondary; if (main.TimeValue.ForeColor != timeColor) main.TimeValue.ForeColor = timeColor;
@@ -188,7 +257,7 @@ namespace NautaReconnect
             bool running = controller.Running, automatic = controller.Settings.AutoLoginEnabled;
             Theme.SetText(main.Toggle,running ? "Pausar" : "Iniciar"); main.Toggle.Kind = running ? ButtonKind.Secondary : ButtonKind.Primary;
             toggleMenu.Text = running ? "Pausar vigilancia" : "Iniciar vigilancia";
-            Theme.SetText(main.WatchDescription,running ? "Activa · revisa la conexión continuamente." : "En pausa · no comprueba ni reconecta.");
+            Theme.SetText(main.WatchDescription,!running?"En pausa · no comprueba ni reconecta.":controller.Settings.IdleMinutes>0?"Cierre tras "+controller.Settings.IdleMinutes+" min de inactividad.":"Activa · revisa la conexión continuamente.");
             main.Automatic.Checked = automatic;
             main.Startup.Checked=startupMenu.Checked=controller.Settings.StartWithWindows&&!startupFailed;
             Theme.SetText(main.StartupDescription,startupFailed?"No se pudo configurar. Pulsa para reintentar.":controller.Settings.StartWithWindows?"Abre el indicador y activa la vigilancia.":"Desactivado · se abre manualmente.");
@@ -200,12 +269,19 @@ namespace NautaReconnect
             main.Clear.Enabled = enabled && (HasSavedAccount || !String.IsNullOrEmpty(controller.Settings.Username));
             main.Automatic.Enabled=automaticMenu.Enabled=pinnedMenu.Enabled=enabled;
             main.Startup.Enabled=startupMenu.Enabled=enabled;
+            timeMenu.Enabled=enabled;
+            idleMenu.Enabled=enabled;
+            lossMenu.Enabled=enabled;lossMenu.Checked=controller.Settings.MeasureLoss;
+            idleMenu.Checked=controller.Settings.IdleMinutes>0;
+            foreach(ToolStripMenuItem option in idleMenu.DropDownItems)option.Checked=(int)option.Tag==controller.Settings.IdleMinutes;
+            for(int i=0;i<alertOptions.Count;i++)alertOptions[i].Checked=(controller.Settings.AlertMask&(1<<i))!=0;
+            foreach(var option in reserveOptions)option.Checked=(int)option.Tag==controller.Settings.ReserveMinutes;
             DateTime? scheduled=preview?null:controller.ScheduledLogout;
             scheduleMenu.Text=scheduled.HasValue?"Cierre programado a las "+scheduled.Value.ToString("HH:mm")+"…":"Programar cierre de sesión…";
             scheduleMenu.Checked=scheduled.HasValue;
             logoutMenu.Enabled=scheduleMenu.Enabled=main.Logout.Enabled=main.ScheduleLogout.Enabled=enabled&&HasSavedAccount;
             indicator.SetScheduledLogout(scheduled);
-            Theme.SetText(main.SessionDescription,scheduled.HasValue?"Se cerrará a las "+scheduled.Value.ToString("HH:mm")+".":"Deja de consumir tiempo.");
+            Theme.SetText(main.SessionDescription,scheduled.HasValue?"Se cerrará a las "+scheduled.Value.ToString("HH:mm")+".":controller.Settings.ReserveMinutes>0?"Reserva de "+controller.Settings.ReserveMinutes+" min.":"Deja de consumir tiempo.");
             Theme.SetText(main.ScheduleLogout,scheduled.HasValue?scheduled.Value.ToString("HH:mm"):"Programar");
             main.EditAccount.Enabled = main.CancelEdit.Enabled = !exiting;
         }
@@ -312,6 +388,8 @@ namespace NautaReconnect
         protected override void Dispose(bool disposing) { if(disposing) Cleanup(); base.Dispose(disposing); }
         void Cleanup() {
             if(cleaned) return; cleaned = true; exiting = true; controller.StatusChanged -= StatusChanged;controller.MetricsChanged-=MetricsChanged; Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
+            controller.TimeNotice-=ShowTimeNotice;
+            if(!preview)Microsoft.Win32.SystemEvents.PowerModeChanged-=PowerChanged;
             positionTimer.Stop(); positionTimer.Dispose(); tray.Visible = false; tray.Dispose(); indicator.Dispose(); menu.Dispose(); main.Tips.Dispose(); main.Dispose();foreach(var image in icons.Values)image.Dispose();icons.Clear();trayImage=null;
             Theme.Release();
         }
@@ -320,6 +398,9 @@ namespace NautaReconnect
             if(!preview) throw new InvalidOperationException("La prueba visual debe ejecutarse en vista previa, sin red.");
             Directory.CreateDirectory(folder); Status original = controller.Current; Point location = indicator.AnchorLocation;
             Assert(main.Text.Contains(AppVersion.Text)&&main.Startup.Checked&&startupMenu.Checked,"Versión visible e inicio Windows activado por defecto.");
+            Assert(alertOptions.Count==4&&alertOptions.TrueForAll(item=>item.Checked)&&reserveOptions.Count==5&&reserveOptions[0].Checked,"Avisos activos y cierre por reserva desactivado al instalar.");
+            Assert(idleMenu.DropDownItems.Count==5&&((ToolStripMenuItem)idleMenu.DropDownItems[0]).Checked&&!idleMenu.Checked,"Cierre por inactividad desactivado al instalar.");
+            Assert(main.Latency.Text.Contains("84 ms")&&main.Latency.Left>=main.StateTime.Right&&main.History.Left>=main.StatisticsSince.Right,"Latencia e historial visibles sin solaparse.");
             // The classic checks run with lateral docking off and a pointer far from the
             // LED, so the real mouse and docking delays cannot change their result.
             Point farPointer=new Point(-32000,-32000);indicator.CursorSource=delegate{return farPointer;};indicator.AutoHideEnabled=false;
@@ -353,6 +434,10 @@ namespace NautaReconnect
             for(int i=0;i<200;i++)indicator.SetMetrics(stable);
             Assert(indicator.RenderCount==renders,"Datos visibles sin cambios no deben provocar repintados.");
             stable.DownloadBytesPerSecond=20000;indicator.SetMetrics(stable);Assert(indicator.RenderCount>renders,"Una velocidad visible modificada debe redibujarse.");
+            renders=indicator.RenderCount;stable.LatencyMs=73;indicator.SetMetrics(stable);
+            Assert(indicator.RenderCount>renders,"Cambiar solo la latencia no actualiza la barra.");
+            renders=indicator.RenderCount;stable.LossSamples=20;stable.LostPackets=1;indicator.SetMetrics(stable);
+            Assert(indicator.RenderCount>renders,"Cambiar solo la pérdida no actualiza la barra.");
             renders=indicator.RenderCount;for(int i=0;i<50;i++)indicator.SetStatus(Light.Green,"Internet conectado","");indicator.SetStatus(Light.Green,"Internet conectado","");
             Assert(indicator.RenderCount<=renders+1,"Un estado repetido no debe redibujar el LED.");
             indicator.SetExpanded(false,true);
@@ -431,7 +516,11 @@ namespace NautaReconnect
             }finally{controller.Settings.Username=savedUser;controller.Settings.ProtectedPassword=savedPassword;editingAccount=false;smokeInteractive=false;RefreshAccount();}
             SmokeLateral(folder,farPointer);
             indicator.MoveAnchor(location);indicator.ReadMetrics=CurrentMetrics;indicator.SetMetrics(CurrentMetrics());ApplyStatus(original);RefreshActions();indicator.SaveSnapshot(Path.Combine(folder,"ui-indicator.png"));
-            menu.Show(main,new Point(Theme.S(40),Theme.S(40)));Application.DoEvents();Snapshot(menu,Path.Combine(folder,"ui-menu.png"));menu.Close();Application.DoEvents();
+            smokeInteractive=true;RefreshActions();
+            menu.Show(main,new Point(Theme.S(40),Theme.S(40)));Application.DoEvents();Snapshot(menu,Path.Combine(folder,"ui-menu.png"));
+            timeMenu.ShowDropDown();Application.DoEvents();Snapshot(timeMenu.DropDown,Path.Combine(folder,"ui-tiempo.png"));
+            timeMenu.HideDropDown();idleMenu.ShowDropDown();Application.DoEvents();Snapshot(idleMenu.DropDown,Path.Combine(folder,"ui-inactividad.png"));
+            menu.Close();Application.DoEvents();smokeInteractive=false;RefreshActions();
             indicator.CursorSource=delegate{return Cursor.Position;};
         }
         void SmokeOverlayOrder(){
@@ -611,7 +700,8 @@ namespace NautaReconnect
     // a transition or a pending delay.
     internal sealed class IndicatorForm : Form {
         // 96-DPI units: capsule 32×26, bar 382×26 (280 without controls), notch 7×22.
-        readonly int compactWidth=Theme.S(32),expandedWidth=Theme.S(382),informationWidth=Theme.S(280),barHeight=Theme.S(26),notchDepth=Math.Max(5,Theme.S(7)),notchHeight=Theme.S(22);
+        const int QualityWidth=154;
+        readonly int compactWidth=Theme.S(32),expandedWidth=Theme.S(382+QualityWidth),informationWidth=Theme.S(280+QualityWidth),barHeight=Theme.S(26),notchDepth=Math.Max(5,Theme.S(7)),notchHeight=Theme.S(22);
         internal const int DockDelay=500,CollapseDelay=180,RevealDelay=2500;
         readonly ToolTip tooltip=new ToolTip();
         readonly System.Windows.Forms.Timer animation=new System.Windows.Forms.Timer{Interval=15};
@@ -632,6 +722,7 @@ namespace NautaReconnect
         int currentWidth,pressedControl,hoverControl;
         float notch;
         string statusText="",cachedTime="No disponible",cachedDownload="—",cachedUpload="—",cachedTooltip="";
+        string cachedLatency="—",cachedLoss="—";
         Telemetry metrics=new Telemetry();
         IntPtr memoryDc,dib,previousBitmap;
         Bitmap surface;
@@ -793,7 +884,10 @@ namespace NautaReconnect
             metrics=value??new Telemetry();if(!expanded)return;
             bool known=metrics.Remaining.HasValue;
             string time=known?RateMonitor.TimeText(metrics.Remaining):"No disponible",download=metrics.RatesReady?RateMonitor.Speed(metrics.DownloadBytesPerSecond):"—",upload=metrics.RatesReady?RateMonitor.Speed(metrics.UploadBytesPerSecond):"—";
-            bool changed=time!=cachedTime||download!=cachedDownload||upload!=cachedUpload||known!=timeKnown;cachedTime=time;cachedDownload=download;cachedUpload=upload;timeKnown=known;UpdateTooltip();if(changed)Render();
+            string latency=metrics.LatencyMs.HasValue?metrics.LatencyMs.Value+" ms":"—",lossText=metrics.LossText;
+            bool changed=time!=cachedTime||download!=cachedDownload||upload!=cachedUpload||known!=timeKnown||latency!=cachedLatency||lossText!=cachedLoss;
+            cachedLatency=latency;cachedLoss=lossText;
+            cachedTime=time;cachedDownload=download;cachedUpload=upload;timeKnown=known;UpdateTooltip();if(changed)Render();
         }
         internal void SetStatus(Light light,string text,string info) {
             bool changed=CurrentLight!=light;CurrentLight=light;statusText=text??"";UpdateTooltip();
@@ -862,9 +956,9 @@ namespace NautaReconnect
         }
         // Content stays fixed relative to the LED while the capsule opens.
         int ContentX{get{return expandLeft?currentWidth-(pinned?Math.Max(informationWidth,currentWidth):expandedWidth)+Theme.S(10):compactWidth-Theme.S(2);}}
-        internal Rectangle AutomaticBounds{get{return new Rectangle(ContentX+Theme.S(242),(barHeight-Theme.S(18))/2,Theme.S(46),Theme.S(18));}}
-        internal Rectangle PinBounds{get{return new Rectangle(ContentX+Theme.S(294),(barHeight-Theme.S(22))/2,Theme.S(22),Theme.S(22));}}
-        internal Rectangle LogoutBounds{get{return new Rectangle(ContentX+Theme.S(320),(barHeight-Theme.S(22))/2,Theme.S(22),Theme.S(22));}}
+        internal Rectangle AutomaticBounds{get{return new Rectangle(ContentX+Theme.S(242+QualityWidth),(barHeight-Theme.S(18))/2,Theme.S(46),Theme.S(18));}}
+        internal Rectangle PinBounds{get{return new Rectangle(ContentX+Theme.S(294+QualityWidth),(barHeight-Theme.S(22))/2,Theme.S(22),Theme.S(22));}}
+        internal Rectangle LogoutBounds{get{return new Rectangle(ContentX+Theme.S(320+QualityWidth),(barHeight-Theme.S(22))/2,Theme.S(22),Theme.S(22));}}
         DateTime? scheduledLogout;
         internal void SetScheduledLogout(DateTime? value){if(scheduledLogout==value)return;scheduledLogout=value;UpdateTooltip();if(ControlsVisible)Render();}
         int HitControl(Point p){if(!ControlsVisible||currentWidth<expandedWidth-Theme.S(5))return 0;Rectangle a=AutomaticBounds;a.Inflate(Theme.S(3),Theme.S(4));if(a.Contains(p))return 1;if(PinBounds.Contains(p))return 2;if(LogoutBounds.Contains(p))return 3;return 0;}
@@ -873,7 +967,7 @@ namespace NautaReconnect
             if(hoverControl==3)return "Cerrar sesión Nauta y pausar la vigilancia, para dejar de consumir tiempo."+(scheduledLogout.HasValue?"\nCierre programado a las "+scheduledLogout.Value.ToString("HH:mm")+".":"\nPara programar una hora, usa el menú (clic derecho).");
             if(hoverControl==2)return pinned?"Barra fijada.\nClic para que se repliegue al retirar el mouse.":"Fijar la barra expandida.";
             string time=metrics.Remaining.HasValue?"Tiempo restante: "+RateMonitor.TimeText(metrics.Remaining)+(metrics.AccountCheckedUtc==DateTime.MinValue?"":" (consultado a las "+metrics.AccountCheckedUtc.ToLocalTime().ToString("HH:mm")+")"):"Tiempo restante: no disponible.\n"+ActivityList.Wrap(metrics.AccountNote??"",70);
-            return "AutoNauta · "+statusText+"\n"+time+"\nBajada y subida: tráfico total del equipo.\nArrastra para mover · doble clic abre la ventana.";
+            return "AutoNauta · "+statusText+"\n"+time+"\nBajada y subida: tráfico total del equipo.\n"+metrics.QualityTip+"\nArrastra para mover · doble clic abre la ventana.";
         }
         void EnsureSurface(){
             if(surface!=null)return;
@@ -930,7 +1024,7 @@ namespace NautaReconnect
                 if(w<compactWidth+Theme.S(24)||n>.3F)return;
                 g.SetClip(capsule);g.SetClip(expandLeft?new Rectangle(0,0,w-compactWidth+Theme.S(6),h):new Rectangle(compactWidth-Theme.S(6),0,w-compactWidth+Theme.S(6),h),CombineMode.Intersect);
             }
-            // Fixed columns: time 90, download 76, upload 74, AUTO/MAN 46, pin 22 and logout 22.
+            // Time, traffic and quality remain visible when pinned controls hide.
             int x=ContentX;float cyf=h/2F;
             using(Pen icon=Glyphs.Stroke(Palette.Secondary)){
                 Glyphs.Clock(g,icon,x+Theme.F(7F),cyf,Theme.F(12F));
@@ -941,6 +1035,11 @@ namespace NautaReconnect
                 g.DrawString(cachedTime,timeKnown?Theme.IndicatorStrong:Theme.IndicatorText,timeKnown?primary:secondary,new RectangleF(x+Theme.S(18),0,Theme.S(68),h),leftText);
                 g.DrawString(cachedDownload,Theme.IndicatorText,primary,new RectangleF(x+Theme.S(104),0,Theme.S(62),h),leftText);
                 g.DrawString(cachedUpload,Theme.IndicatorText,primary,new RectangleF(x+Theme.S(180),0,Theme.S(60),h),leftText);
+                g.DrawString("TCP",Theme.IndicatorText,secondary,new RectangleF(x+Theme.S(242),0,Theme.S(27),h),leftText);
+                g.DrawString(cachedLatency,Theme.IndicatorText,primary,new RectangleF(x+Theme.S(269),0,Theme.S(54),h),leftText);
+                g.DrawString("Pérd.",Theme.IndicatorText,secondary,new RectangleF(x+Theme.S(324),0,Theme.S(32),h),leftText);
+                using(Brush warning=new SolidBrush(Palette.Warning))
+                    g.DrawString(cachedLoss,Theme.IndicatorText,metrics.LostPackets>0&&cachedLoss!="—"?warning:primary,new RectangleF(x+Theme.S(356),0,Theme.S(39),h),leftText);
             }
             if(!ControlsVisible||w<expandedWidth-Theme.S(5))return;
             Rectangle auto=AutomaticBounds;bool hoverAuto=hoverControl==1;
