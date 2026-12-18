@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -16,6 +16,13 @@ namespace NautaReconnect
         readonly IController controller;
         readonly bool preview;
         readonly MainWindow main;
+        TrafficWindow networkPanel;
+        Rectangle homeBounds;
+        Size homeMinimum;
+        string homeTitle;
+        bool inNetwork;
+        readonly EventWaitHandle[] requests=new EventWaitHandle[2];
+        readonly RegisteredWaitHandle[] registrations=new RegisteredWaitHandle[2];
         readonly IndicatorForm indicator;
         readonly NotifyIcon tray;
         readonly ToolStripMenuItem timeMenu=new ToolStripMenuItem("Avisos y reserva de tiempo");
@@ -79,6 +86,7 @@ namespace NautaReconnect
             foreach(int minutes in IdlePolicy.Choices)AddIdleOption(minutes);
             menu.Items.Add(idleMenu);
             menu.Items.Add("Historial de interrupciones…",null,delegate{ShowHistory();});
+            menu.Items.Add("Control de red…",null,delegate{OpenNetwork();});
             lossMenu.Click+=delegate{RunCommand(delegate{controller.SetLossMonitoring(!controller.Settings.MeasureLoss);},null);};
             menu.Items.Add(lossMenu);
             confirmLogoutMenu=new ToolStripMenuItem("Preguntar antes de cerrar sesión"){Checked=controller.Settings.ConfirmLogout};
@@ -100,6 +108,7 @@ namespace NautaReconnect
             main.Check.Click += delegate { RunCommand(delegate { controller.CheckNow(); },null); }; main.Save.Click += delegate { SaveAccount(); };
             main.CopyActivity.Click+=delegate{main.Log.Copy(true);};
             main.History.Click+=delegate{ShowHistory();};
+            main.TrafficControl.Click+=delegate{OpenNetwork();};
             main.Log.FullLogRequested+=delegate{try{string path=Path.Combine(Program.DataPath,"eventos.log");main.Log.ShowText("Registro completo",preview?"Vista previa: no se lee el registro personal.":File.Exists(path)?SafeText(File.ReadAllText(path)):"Todavía no hay un registro guardado.");}catch(IOException){MessageBox.Show(main,"No se pudo leer el registro. Inténtalo de nuevo.","Actividad",MessageBoxButtons.OK,MessageBoxIcon.Information);}};
             main.Automatic.Click+=delegate{ToggleAutomatic();};
             main.Startup.Click+=delegate{ToggleStartup();};
@@ -115,6 +124,7 @@ namespace NautaReconnect
             username.TextChanged += edited; password.TextChanged += edited;
             // Create a dispatch handle before subscribing to worker status events.
             IntPtr handle = main.Handle; controller.StatusChanged += StatusChanged;controller.MetricsChanged+=MetricsChanged;
+            if(!preview)ListenForRequests();
             controller.TimeNotice+=ShowTimeNotice;
             if(!preview)Microsoft.Win32.SystemEvents.PowerModeChanged+=PowerChanged;
             ApplyStatus(controller.Current);ApplyMetrics(CurrentMetrics()); RefreshAccount(); RefreshActions(); tray.Visible = true; indicator.Show(); main.FitToContent(); if(!background)main.Show();ApplyMetrics(CurrentMetrics());
@@ -353,6 +363,93 @@ namespace NautaReconnect
                 Post(delegate { pending = 0; if(success && complete != null) complete(); RefreshActions(); });
             });
         }
+        static string RequestName(bool network){
+            return @"Local\AutoNauta-"+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value+(network?"-network":"-home");
+        }
+        void ListenForRequests(){
+            for(int i=0;i<requests.Length;i++){
+                bool network=i==1;
+                requests[i]=new EventWaitHandle(false,EventResetMode.AutoReset,RequestName(network));
+                registrations[i]=ThreadPool.RegisterWaitForSingleObject(requests[i],delegate{
+                    Post(delegate{if(network)OpenNetwork();else ShowMain(true);});
+                },null,Timeout.Infinite,false);
+            }
+        }
+        internal static bool RequestWindow(bool network){
+            for(int i=0;i<12;i++){
+                EventWaitHandle signal;
+                if(EventWaitHandle.TryOpenExisting(RequestName(network),out signal)){
+                    using(signal)return signal.Set();
+                }
+                Thread.Sleep(100);
+            }
+            return false;
+        }
+        internal void OpenNetwork(){
+            if(exiting)return;
+            if(preview){MessageBox.Show(main,"El control de red está desactivado en vista previa.");return;}
+            ShowMain(true);
+            if(!main.Enabled || inNetwork)return;
+            try{
+                if(networkPanel==null)CreateNetwork(Program.DataPath,true);
+                ShowNetwork();
+            }catch(Exception e){MessageBox.Show(main,e.Message,"No se pudo mostrar Control de red");}
+        }
+        Panel nav;
+        Control[] pages;
+        FlatButton[] links;
+        internal void SetupSuite(string directory,bool live){
+            try{CreateNetwork(directory,live);}
+            catch(Exception e){MessageBox.Show(main,"Se mantiene disponible la cuenta Nauta. "+e.Message,"No se pudo abrir el panel");}
+        }
+        void CreateNetwork(string directory,bool live){
+            networkPanel=new TrafficWindow(directory,live){TopLevel=false,FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,Dock=DockStyle.Fill};
+            networkPanel.MinimumSize=new Size(Theme.S(875),Theme.S(430));
+            homeBounds=main.Bounds;homeMinimum=main.MinimumSize;homeTitle=main.Text;
+            nav=new Panel{Dock=DockStyle.Top,Height=Theme.S(62),BackColor=Palette.Surface};
+            nav.Paint+=(o,e)=>{
+                var g=e.Graphics;
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using(var p=new Pen(Color.FromArgb(78,219,190),Theme.F(2.6f))){
+                    p.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;
+                    g.DrawLines(p,new[]{new Point(Theme.S(23),Theme.S(34)),new Point(Theme.S(30),Theme.S(34)),new Point(Theme.S(36),Theme.S(20)),new Point(Theme.S(43),Theme.S(41)),new Point(Theme.S(48),Theme.S(28)),new Point(Theme.S(55),Theme.S(28))});
+                }
+                TextRenderer.DrawText(g,"AutoNauta",Theme.Headline,new Point(Theme.S(63),Theme.S(18)),Palette.Text);
+            };
+            string[] labels={"Resumen","Cuenta Nauta","Aplicaciones","Conexiones","VPN"};
+            links=new FlatButton[labels.Length];
+            for(int i=0;i<labels.Length;i++){
+                int index=i;
+                var b=new FlatButton(labels[i],ButtonKind.Quiet){BackColor=Palette.Surface};
+                b.SetBounds(Theme.S(190+i*131),Theme.S(13),Theme.S(125),Theme.S(36));
+                b.Click+=delegate{Navigate(index);};nav.Controls.Add(b);links[i]=b;
+            }
+            pages=new Control[]{new Dashboard(networkPanel,CurrentMetrics,()=>controller.Current,Navigate,live),main.Canvas,networkPanel,
+                new SocketPage(live,path=>{ShowNetwork();networkPanel.Reveal(path);}),new VpnPage(networkPanel.Worker,live)};
+            foreach(var page in pages)if(page!=main.Canvas)main.Controls.Add(page);
+            main.Controls.Add(nav);nav.SendToBack();
+            var area=Screen.FromControl(main).WorkingArea;
+            var size=main.SizeFromClientSizeForNetwork(new Size(Theme.S(1010),Theme.S(700)));
+            size=new Size(Math.Min(size.Width,area.Width),Math.Min(size.Height,area.Height));
+            main.MinimumSize=new Size(Math.Min(size.Width,Theme.S(905)),Math.Min(size.Height,Theme.S(550)));
+            if(main.WindowState==FormWindowState.Normal)main.Bounds=new Rectangle(area.Left+(area.Width-size.Width)/2,area.Top+(area.Height-size.Height)/2,size.Width,size.Height);
+            Navigate(0);
+        }
+        void Navigate(int index){
+            main.SuspendLayout();
+            try{
+                for(int i=0;i<links.Length;i++){
+                    links[i].Kind=i==index?ButtonKind.Primary:ButtonKind.Quiet;
+                    if(i!=index)pages[i].Hide();
+                }
+                inNetwork=index==2;
+                pages[index].BringToFront();pages[index].Show();
+                if(inNetwork)networkPanel.RefreshRows();
+                if(index==1)ApplyMetrics(CurrentMetrics());
+            }finally{main.ResumeLayout(true);}
+        }
+        void ShowNetwork(){Navigate(2);}
+        void ReturnHome(){Navigate(1);}
         void HideMain() { main.Hide(); }
         void ShowMain(bool activate) { if(exiting) return; indicator.EnsureVisible(false); main.Show(); if(main.WindowState == FormWindowState.Minimized) main.WindowState = FormWindowState.Normal;ApplyMetrics(CurrentMetrics()); if(activate) main.Activate(); }
         public void MinimizeMain(){HideMain();}
@@ -389,6 +486,8 @@ namespace NautaReconnect
         void Cleanup() {
             if(cleaned) return; cleaned = true; exiting = true; controller.StatusChanged -= StatusChanged;controller.MetricsChanged-=MetricsChanged; Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
             controller.TimeNotice-=ShowTimeNotice;
+            foreach(var registration in registrations)if(registration!=null)registration.Unregister(null);
+            foreach(var request in requests)if(request!=null)request.Dispose();
             if(!preview)Microsoft.Win32.SystemEvents.PowerModeChanged-=PowerChanged;
             positionTimer.Stop(); positionTimer.Dispose(); tray.Visible = false; tray.Dispose(); indicator.Dispose(); menu.Dispose(); main.Tips.Dispose(); main.Dispose();foreach(var image in icons.Values)image.Dispose();icons.Clear();trayImage=null;
             Theme.Release();
@@ -397,6 +496,28 @@ namespace NautaReconnect
             if(Thread.CurrentThread.GetApartmentState() != ApartmentState.STA) throw new InvalidOperationException("La prueba visual necesita STA.");
             if(!preview) throw new InvalidOperationException("La prueba visual debe ejecutarse en vista previa, sin red.");
             Directory.CreateDirectory(folder); Status original = controller.Current; Point location = indicator.AnchorLocation;
+            string networkTest=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaPanel-"+Guid.NewGuid().ToString("N"))).FullName;
+            var exampleQos=new QosProfiles(networkTest);
+            exampleQos.Save(0,new QosRule{Path=@"C:\Ejemplo\Juegos\Juego.exe",Dscp=46});
+            exampleQos.Save(0,new QosRule{Path=@"C:\Ejemplo\Nube\Sincronizar.exe",Dscp=8,Kbps=256});
+            new TrafficProfiles(networkTest).Toggle(0,@"C:\Ejemplo\Descargas\Actualizador.exe");
+            CreateNetwork(networkTest,false);
+            ShowNetwork();Application.DoEvents();
+            Assert(networkPanel.Visible && !networkPanel.TopLevel && !main.Canvas.Visible,"Control de red integrado.");
+            Snapshot(main,Path.Combine(folder,"ui-red-integrada.png"));
+            HideMain();ShowMain(false);ShowNetwork();Application.DoEvents();
+            Assert(networkPanel.Visible && networkPanel.TopLevelControl==main,"Se recupera el panel integrado sin duplicarlo.");
+            ReturnHome();ShowNetwork();ReturnHome();Application.DoEvents();
+            Assert(main.Canvas.Visible && !networkPanel.Visible,"Regreso a AutoNauta.");
+            foreach(int page in new[]{0,3,4}){
+                Navigate(page);Application.DoEvents();
+                Assert(pages[page].Visible && pages[page].Top>=nav.Bottom,"Navegación integrada "+page);
+                Snapshot(main,Path.Combine(folder,"suite-"+page+".png"));
+            }
+            ReturnHome();
+            foreach(var page in pages)if(page!=main.Canvas)page.Dispose();
+            nav.Dispose();main.MinimumSize=homeMinimum;main.Bounds=homeBounds;main.Text=homeTitle;Application.DoEvents();
+            Directory.Delete(networkTest,true);
             Assert(main.Text.Contains(AppVersion.Text)&&main.Startup.Checked&&startupMenu.Checked,"Versión visible e inicio Windows activado por defecto.");
             Assert(alertOptions.Count==4&&alertOptions.TrueForAll(item=>item.Checked)&&reserveOptions.Count==5&&reserveOptions[0].Checked,"Avisos activos y cierre por reserva desactivado al instalar.");
             Assert(idleMenu.DropDownItems.Count==5&&((ToolStripMenuItem)idleMenu.DropDownItems[0]).Checked&&!idleMenu.Checked,"Cierre por inactividad desactivado al instalar.");
@@ -417,8 +538,11 @@ namespace NautaReconnect
             Assert(indicator.WindowState==FormWindowState.Normal&&indicator.Visible&&!main.Visible&&indicator.AnchorLocation==restoreAnchor,"Minimización externa recupera solo el LED y conserva su posición.");
             for(int i=0;i<20;i++){indicator.WindowState=FormWindowState.Minimized;Application.DoEvents();Assert(indicator.WindowState==FormWindowState.Normal&&indicator.Visible&&indicator.AnchorLocation==restoreAnchor,"La recuperación debe seguir funcionando después de minimizar repetidamente.");}
             Assert(indicator.Bounds == indicator.LayeredBounds,"La recuperación debe conservar la superficie del LED.");
-            indicator.Hide();indicator.TopMost=false;IntPtr beforeRecovery=GetForegroundWindow();restoreIndicatorMenu.PerformClick();Application.DoEvents();
-            Assert(indicator.Visible&&indicator.TopMost&&!main.Visible&&GetForegroundWindow()==beforeRecovery,"Recuperar LED restaura el indicador sin abrir la ventana ni tomar el foco.");
+            indicator.Hide();indicator.TopMost=false;
+            // Wait for the shell to finish transferring focus after the previous minimizations.
+            for(int wait=0;wait<12;wait++){Application.DoEvents();Thread.Sleep(15);}
+            IntPtr beforeRecovery=GetForegroundWindow();restoreIndicatorMenu.PerformClick();Application.DoEvents();
+            Assert(indicator.Visible&&indicator.TopMost&&!main.Visible&&GetForegroundWindow()==beforeRecovery,"Recuperar LED restaura el indicador sin abrir la ventana ni tomar el foco. Antes="+beforeRecovery+" después="+GetForegroundWindow()+" LED="+indicator.Handle);
             SmokeOverlayOrder();
             indicator.SetPinned(true);indicator.SetExpanded(true,true);indicator.WindowState=FormWindowState.Minimized;Application.DoEvents();
             Assert(indicator.WindowState==FormWindowState.Normal&&indicator.Pinned&&indicator.Expanded&&indicator.CurrentWidth==indicator.InformationWidth&&indicator.Bounds==indicator.LayeredBounds,"Recuperar conserva la barra fijada informativa y su tamaño. Ventana="+indicator.Bounds+", superficie="+indicator.LayeredBounds+", ancho="+indicator.CurrentWidth);

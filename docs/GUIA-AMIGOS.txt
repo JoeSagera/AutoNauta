@@ -1,12 +1,12 @@
-AUTONAUTA 2.6.1 — BETA PARA WINDOWS X64
+﻿AUTONAUTA 3.0.0 — BETA PARA WINDOWS X64
 
 Programa portátil para vigilar Nauta Hogar y volver a iniciar sesión cuando
 el portal confirma que se necesita acceso. No requiere instalador.
 
 EMPEZAR
 1. Extrae el ZIP completo a una carpeta de tu computadora.
-2. Abre AutoNauta.exe. No necesita permisos de administrador.
-3. Escribe tu propia cuenta completa de navegación Nauta y contraseña.
+2. Abre AutoNauta.exe. La reconexión no necesita permisos de administrador.
+3. En Cuenta Nauta escribe tu propia cuenta completa de navegación Nauta y contraseña.
 4. Pulsa Guardar cuenta y después Iniciar en la fila Vigilancia.
 5. Minimiza la ventana o ciérrala con la X: el LED y la vigilancia siguen activos.
    Para terminar el programa, elige Salir.
@@ -24,7 +24,24 @@ COMPATIBILIDAD
 Preparado para Windows 11 x64 con Nauta Hogar.
 Requiere .NET Framework 4.8. Windows 10 x64 no se validó con esta entrega.
 No requiere VPN. Verifica Internet por la salida que usa Windows y accede
-al portal Nauta por la interfaz del router. No cambia las rutas del sistema.
+al portal Nauta por la interfaz del router. La VPN opcional puede cambiar rutas y DNS.
+
+RED Y VPN
+Abre Aplicaciones para configurar perfiles. El auxiliar solicita permisos
+de administrador para medir tráfico, gestionar reglas y acceder a la VPN.
+Revisa los bloqueos antes de aplicarlos. Un perfil importado de simplewall
+solo bloquea las salidas seleccionadas. Salir retira las reglas temporales.
+El test manual de velocidad transfiere datos a Cloudflare.
+Revisa el texto copiado al portapapeles antes de compartirlo con una IA.
+
+VPN requiere WireGuard para Windows 1.1.1 para la primera importación.
+Usa solo archivos de confianza desde un disco local. El ZIP original
+conserva claves privadas y AutoNauta no lo elimina. No lo compartas.
+Conectar instala un servicio que sigue activo al salir y al reiniciar.
+Desconectar lo retira y puede exponer tráfico fuera del túnel.
+El cambio de túnel real está pendiente de validación en esta beta.
+El motor copiado no se actualiza automáticamente con WireGuard.
+Consulta https://github.com/JoeSagera/AutoNauta/blob/main/docs/MIGRACION.md
 
 EL LED
 Verde: conexión a Internet confirmada.
@@ -154,13 +171,14 @@ archivo principal, AutoNauta abre con la copia del último guardado completo.
 Eliminar cuenta borra la cuenta de los dos archivos.
 
 ALCANCE DE LA BETA
-La versión 2.6.1 se comprobó con datos ficticios. Las pruebas con una sesión
+La versión 3.0.0 se comprobó con datos ficticios. Las pruebas con una sesión
 real de Nauta Hogar corresponden a versiones anteriores. Sigue siendo beta,
 no se garantiza la recuperación de cualquier caída o cambio del portal.
 No repara una línea ADSL sin señal.
 El programa no está afiliado a ETECSA ni a proveedores de VPN.
 El ejecutable no está firmado digitalmente; comprueba el SHA256 publicado.
-El ZIP incluye LICENSE.txt con la licencia MIT de AutoNauta.
+El ZIP incluye LICENSE.txt con la licencia MIT de AutoNauta y
+WireGuard-LICENSE.txt con el aviso de WireGuard para Windows.
 
 CONTADORES Y ACTIVIDAD
 Esta ejecución muestra caídas confirmadas, recuperaciones de Internet,

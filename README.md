@@ -1,8 +1,8 @@
-# AutoNauta
+﻿# AutoNauta
 
-**Reconexión automática de Nauta Hogar para Windows**, con un indicador discreto, tiempo restante de la cuenta y velocidades de subida y bajada del equipo.
+**AutoNauta 3.0 beta para Windows** reúne la cuenta Nauta, el control de tráfico y la VPN en una sola ventana. [Guía de migración local desde simplewall y WireGuard](docs/MIGRACION.md).
 
-[Novedades de 2.6.1 beta](docs/releases/v2.6.1.md) · [Descargas publicadas](https://github.com/JoeSagera/AutoNauta/releases) · [Guía de uso](docs/GUIA-AMIGOS.txt) · [Seguridad](SECURITY.md) · [Licencia MIT](LICENSE)
+[Novedades de 3.0.0 beta](docs/releases/v3.0.0.md) · [Descargas publicadas](https://github.com/JoeSagera/AutoNauta/releases) · [Guía de uso](docs/GUIA-AMIGOS.txt) · [Seguridad](SECURITY.md) · [Licencia MIT](LICENSE)
 
 ![Barra expandida con datos simulados de latencia y pérdida](outputs/AutoNauta/barra-2.6.1.png)
 
@@ -13,16 +13,20 @@
 
 </details>
 
+## Control de red en la compilación local
+
+Abre **Control de red** dentro de AutoNauta o desde el menú junto al reloj. Un auxiliar sin ventana pide permisos para medir el tráfico y gestionar reglas. Puedes bloquear aplicaciones y servicios, configurar prioridad QoS y limitar la subida por ejecutable en **Gaming**, **Productividad**, **Entretenimiento** y **simplewall**. Usa **Consultar IA** y **Pegar respuesta de IA** para revisar sugerencias en lote. Las reglas siguen activas al volver al inicio. **Desactivar** o **Salir** retira las reglas y conserva las preferencias. [Guía del panel y de la revisión de sugerencias](docs/CONTROL-RED.md).
+
 ## Empezar
 
-1. Descarga el ZIP de Windows x64 de la versión publicada que elijas. El paquete de esta compilación se llama **AutoNauta-v2.6.1-windows-x64.zip**. Los enlaces «Source code» son el código fuente, no el programa listo para abrir.
-2. Extrae el ZIP completo y abre `AutoNauta.exe`. Es portátil y no necesita permisos de administrador.
-3. Introduce tu propia cuenta de navegación terminada en `@nauta.com.cu` y su contraseña; pulsa **Guardar cuenta** y después **Iniciar**.
+1. Descarga el ZIP de Windows x64 de la versión publicada que elijas. El paquete de esta compilación se llama **AutoNauta-v3.0.0-windows-x64.zip**. Los enlaces «Source code» son el código fuente, no el programa listo para abrir.
+2. Extrae el ZIP completo y abre `AutoNauta.exe`. La reconexión es portátil y funciona sin permisos de administrador.
+3. En **Cuenta Nauta** introduce tu propia cuenta de navegación terminada en `@nauta.com.cu` y su contraseña; pulsa **Guardar cuenta** y después **Iniciar**.
 4. Minimiza o cierra la ventana con la X: el indicador y la vigilancia siguen funcionando. Para cerrar el programa, elige **Salir**.
 
 Para actualizar, sal de la versión anterior y sustituye el ejecutable. Tus datos y preferencias están fuera de la carpeta del programa. Los contadores de esta ejecución se reinician al volver a abrirlo.
 
-**AutoNauta 2.6.1 beta** muestra la latencia TCP y la pérdida ICMP estimada en la ventana y en la barra expandida o fijada. El menú del LED permite desactivar los pings. **Historial** guarda las últimas 100 caídas. El menú del LED permite activar **Cierre por inactividad** tras 15, 30, 60 o 120 minutos. Viene desactivado porque ver vídeos, descargar o jugar solo con mando puede contar como inactividad. Consulta las [notas de la versión](docs/releases/v2.6.1.md).
+**AutoNauta 3.0.0 beta** muestra la latencia TCP y la pérdida ICMP estimada en la ventana y en la barra expandida o fijada. El menú del LED permite desactivar los pings. **Historial** guarda las últimas 100 caídas. El menú del LED permite activar **Cierre por inactividad** tras 15, 30, 60 o 120 minutos. Viene desactivado porque ver vídeos, descargar o jugar solo con mando puede contar como inactividad. Consulta las [notas de la versión](docs/releases/v3.0.0.md).
 
 ## Qué hace
 
@@ -47,7 +51,7 @@ La actividad se puede copiar con **Copiar actividad** o Ctrl+C. Ctrl+A seleccion
 
 ## Compatibilidad y límites
 
-Las versiones anteriores se probaron con **Windows 11 x64 y Nauta Hogar**. La validación de 2.6.1 usa datos ficticios. Requiere .NET Framework 4.8; Windows 10 x64 no se ha validado con esta entrega. No requiere VPN y no modifica rutas ni conecta/desconecta tu VPN. Un cliente VPN o un cortafuegos que bloquee el portal puede impedir la reconexión.
+Las versiones anteriores se probaron con **Windows 11 x64 y Nauta Hogar**. Las pruebas automatizadas de 3.0.0 usan datos ficticios. El cambio real de túnel queda pendiente. Requiere .NET Framework 4.8; Windows 10 x64 no se ha validado con esta entrega. La reconexión Nauta funciona sin VPN. La sección VPN permite cambiar el servicio, las rutas y el DNS con confirmación. Un cliente VPN o un cortafuegos que bloquee el portal puede impedir la reconexión.
 
 No repara una línea ADSL sin señal ni añade saldo. Mientras la sesión esté abierta, Nauta consume tiempo; AutoNauta solo deja de consumirlo si cierras la sesión. Es una **beta**: hubo reconexión automática real y contador confirmado por el usuario, además de pruebas locales; no es una garantía de funcionamiento ante cualquier caída o cambio del portal.
 

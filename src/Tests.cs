@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Net;
 using System.Collections.Generic;
 using System.Text;
@@ -83,6 +83,209 @@ namespace NautaReconnect {
             public void Dispose(){Engine.Shutdown();foreach(string file in Directory.GetFiles(path))File.Delete(file);Directory.Delete(path);}
         }
         public static int Run() {
+            Check("Seguridad · el auxiliar limita los campos antes de reservar memoria",delegate{
+                using(var buffer=new MemoryStream()){
+                    var writer=new BinaryWriter(buffer);
+                    writer.Write(new string('ñ',200));writer.Write(new string('x',33));writer.Flush();buffer.Position=0;
+                    var reader=new BinaryReader(buffer);
+                    Assert(NetworkWorker.ReadField(reader,400)==new string('ñ',200),"UTF-8 incorrecto");
+                    try{NetworkWorker.ReadField(reader,32);throw new Exception("Campo demasiado grande");}catch(InvalidDataException){}
+                }
+            });
+            Check("Seguridad · rechaza rutas ambiguas y excluye nombres de túnel de la IA",delegate{
+                foreach(var path in new[]{@"\\example.invalid\a.exe",@"C:\a.\b.exe",@"C:\a\..\b.exe",@"C:\*.exe",@"C:\x.exe:stream.exe","svc:WireGuardTunnel$PruebaPrivada"})
+                    Assert(!NetworkFilters.Safe(path),"Destino ambiguo");
+                Assert(!NetworkFilters.LocalFile(@"\\example.invalid\archivo.conf"),"Red permitida");
+                var advice=new TrafficAdvice(0,TimeSpan.Zero,false,false);
+                advice.Add("svc:WireGuardTunnel$PruebaPrivada",false,false,null,null,null,1,false,false);
+                Assert(!advice.ToString().Contains("PruebaPrivada"),"Identificador VPN");
+                try{VpnVault.Verify("otro.exe");throw new Exception("Binario no verificado");}catch(InvalidDataException){}
+            });
+            Check("Seguridad · ZIP local sin extracción, rechaza rutas y duplicados",delegate{
+                string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".zip");
+                string key=Convert.ToBase64String(new byte[32]);
+                string cfg="[Interface]\nPrivateKey="+key+"\n[Peer]\nPublicKey="+key+"\nAllowedIPs=::/0";
+                try{
+                    foreach(string name in new[]{"Test.conf","../Otro.conf","TEST.conf"}){
+                        using(var file=File.Create(path))
+                        using(var zip=new System.IO.Compression.ZipArchive(file,System.IO.Compression.ZipArchiveMode.Create)){
+                            using(var output=new StreamWriter(zip.CreateEntry(name).Open()))output.Write(cfg);
+                            if(name=="TEST.conf")using(var output=new StreamWriter(zip.CreateEntry("test.conf").Open()))output.Write(cfg);
+                        }
+                        byte[] retained=null;
+                        try{VpnVault.ReadExport(path,(n,b)=>retained=b);Assert(name=="Test.conf","Entrada inválida aceptada");}
+                        catch(InvalidDataException){Assert(name!="Test.conf","ZIP válido rechazado");}
+                        if(retained!=null)Assert(Array.TrueForAll(retained,b=>b==0),"Búfer sin limpiar");
+                    }
+                }finally{File.Delete(path);}
+            });
+            Check("VPN · nombres, intercambio y exclusión de túneles activos",delegate{
+                Assert(!WireGuardVpn.Valid("..") && !WireGuardVpn.Valid("LPT1") && !WireGuardVpn.Valid("a/b") && WireGuardVpn.Valid("Casa_1"),"Nombre de túnel");
+                Assert(WireGuardVpn.Latest("A\t123\nB\t234\n")==234,"Último intercambio");
+                var items=new[]{new TunnelInfo{Name="A",Managed=true,Running=true},new TunnelInfo{Name="B",Managed=true}};
+                try{WireGuardVpn.ValidateChange(items,"B",true);throw new Exception("Permitió solapamiento");}catch(InvalidOperationException){}
+                WireGuardVpn.ValidateChange(items,"A",false);
+            });
+            Check("VPN · descarta scripts y valida la copia cifrada con datos sintéticos",delegate{
+                string k=Convert.ToBase64String(new byte[32]);
+                string cfg="[Interface]\nPrivateKey="+k+"\n[Peer]\nAllowedIPs=0.0.0.0/0\nPublicKey="+k;
+                byte[] data=Encoding.UTF8.GetBytes(cfg);
+                VpnVault.Validate("Test",data);
+                try{VpnVault.Validate("Test",Encoding.UTF8.GetBytes(cfg+"\nPostUp=ignored"));throw new Exception("Aceptó directiva");}catch(InvalidDataException){}
+                var encrypted=VpnVault.Protect(data,"Test");
+                Assert(Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(encrypted,null,System.Security.Cryptography.DataProtectionScope.LocalMachine))==cfg,"DPAPI");
+            });
+            Check("simplewall · migración aislada, paquetes y compatibilidad con tres perfiles",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"Legacy-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    string sid="S-1-15-2-1-2-3-4-5-6-7",file=Path.Combine(dir,"profile.xml");
+                    File.WriteAllText(file,"<root><apps><item path='Dhcp'/><item path='"+sid+"'/></apps></root>");
+                    File.WriteAllText(Path.Combine(dir,"qos.json"),"[[],[],[]]");
+                    File.WriteAllText(Path.Combine(dir,"red.json"),"[[],[],[]]");
+                    var profiles=new TrafficProfiles(dir);profiles.Import(SimplewallImport.Read(file));
+                    profiles.Toggle(0,@"C:\Demo.exe");
+                    Assert(new TrafficProfiles(dir)[3].Contains("pkg:"+sid) && profiles.Legacy.Skipped.Length==1 && new QosProfiles(dir)[3].Count==0,"Perfil");
+                    profiles.Toggle(3,"pkg:"+sid);
+                    Assert(new TrafficProfiles(dir)[0].Count==1 && new TrafficProfiles(dir)[3].Count==0,"Independencia");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("Respuesta IA · selección parcial, QoS y bloqueos independientes por perfil",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaIA-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    var profiles=new TrafficProfiles(dir);var qos=new QosProfiles(dir);
+                    string game=@"C:\Games\Juego.exe",sync=@"C:\Apps\Sync.exe",extra=@"C:\Apps\Extra.exe";
+                    profiles.Toggle(0,game);profiles.Toggle(2,sync);
+                    qos.Save(0,new QosRule{Path=sync,Kbps=600,Dscp=-1});
+                    var import=new AdviceImport(0,profiles,qos,new[]{game,sync,extra},NetworkFilters.Safe);
+                    import.Parse("Texto explicativo\nAUTONAUTA | Gaming\nJuego.exe | permitir | alta | 0\nSync.exe | permitir | baja | mantener\nExtra.exe | bloquear | mantener | mantener\nFIN AUTONAUTA\nBloquear Juego.exe");
+                    Assert(import.Changes.Count==3 && profiles[0].Contains(game),"Revisión prematura");
+                    import.Save(import.Changes.GetRange(0,2));
+                    profiles=new TrafficProfiles(dir);qos=new QosProfiles(dir);
+                    Assert(profiles[0].Count==0 && profiles[2].Contains(sync) && qos[0][game].Dscp==46 && qos[0][sync].Kbps==600 && qos[0][sync].Dscp==8,"Selección incorrecta");
+                    import=new AdviceImport(0,profiles,qos,new[]{game,sync,extra},NetworkFilters.Safe);
+                    import.Parse("Bloquear: Extra.exe\n| Sync.exe | permitir | normal | 0 |");
+                    import.Save(import.Changes);
+                    Assert(profiles[0].Contains(extra) && !qos[0].ContainsKey(sync),"No aplicó tabla o acción directa");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("Respuesta IA · ignora rutas externas, conflictos, servicios protegidos y otro perfil",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaIA-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    var import=new AdviceImport(0,new TrafficProfiles(dir),new QosProfiles(dir),
+                        new[]{@"C:\Uno\App.exe",@"C:\Dos\App.exe",@"C:\Sync.exe",@"C:\Otra.exe","svc:Dhcp","svc:BITS"},NetworkFilters.Safe);
+                    import.Parse("AUTONAUTA | Productividad\nSync.exe | bloquear\nFIN AUTONAUTA");
+                    Assert(import.Changes.Count==0 && import.Issues.Count==1,"Perfil ajeno");
+                    import.Parse("AUTONAUTA | Gaming\nSync.exe | bloquear");
+                    Assert(import.Changes.Count==0,"Bloque truncado");
+                    import.Parse("App.exe | bloquear\nSync.exe | bloquear\nSync.exe | permitir\nOtra.exe | permitir | alta | -3\nServicio Dhcp | bloquear\nServicio BITS | permitir | alta | 0\nC:\\X.exe | bloquear\npowershell.exe -Command algo");
+                    Assert(import.Changes.Count==0 && import.Issues.Count>=6,"Importó valores inválidos");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("Velocidad · muestras HTTPS, unidades y redes móviles",delegate{
+                Assert(SpeedMeasurement.Rate(128000,1000)==1024,"Conversión de kb/s");
+                Assert(SpeedMeasurement.Variation(new double[]{100,120,110,100,100})==10,"Variación");
+                Assert(ConnectionKind.Mobile(8)=="3G" && ConnectionKind.Mobile(32)=="4G / LTE" && ConnectionKind.Mobile(128)=="5G" && ConnectionKind.Mobile(0)=="Móvil","Tipo móvil");
+            });
+            Check("Velocidad · historial persistente, plan personalizado y contexto opcional",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaSpeed-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    Assert(!ProviderSpeed.Load(dir).Known,"Presupone un plan");
+                    ProviderSpeed.Plans[6].Save(dir);
+                    var plan=ProviderSpeed.Load(dir);
+                    Assert(plan.Down==4096 && plan.Up==1024 && plan.Index==6,"Plan de ETECSA");
+                    plan.Up=800;plan.Save(dir);
+                    Assert(ProviderSpeed.Load(dir).Index==1,"Velocidad personalizada");
+                    var log=new SpeedLog(dir);
+                    for(int i=1;i<=101;i++)log.Add(new SpeedRecord{Date="2026-12-17 18:00:00",Link="Wi-Fi",Down=i,Up=610,Latency=145,Jitter=27,Short=true});
+                    log=new SpeedLog(dir);
+                    Assert(log.Items.Count==100 && log.Items[0].Down==101 && log.Items[99].Down==2,"Retención del registro");
+                    var prompt=new TrafficAdvice(0,TimeSpan.Zero,false,false,null,log.Items.GetRange(0,1),null,"Juego de prueba",false).ToString();
+                    Assert(prompt.Contains("101 kb/s") && !prompt.Contains("100 kb/s") && !prompt.Contains("4096") && prompt.Contains("Juego de prueba") && !prompt.Contains("Nº |"),"Contexto incorrecto");
+                    var withoutUsage=new TrafficAdvice(0,TimeSpan.Zero,false,false,plan);
+                    withoutUsage.Add("test.exe",true,false,null,new Traffic{Up=7654321},null,1,true,false);
+                    Assert(!withoutUsage.ToString().Contains("7654321") && !withoutUsage.ToString().Contains("Wi-Fi") && withoutUsage.ToString().Contains("800 kb/s"),"Compartió algo no solicitado");
+                    log.Clear();Assert(new SpeedLog(dir).Items.Count==0,"Borrado de historial");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("Control de red · selección masiva aislada y sin escrituras parciales",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaGrupo-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    var profiles=new TrafficProfiles(dir);
+                    string[] visible={@"C:\Apps\A.exe",@"C:\Apps\B.exe"};
+                    profiles.Toggle(0,@"C:\Otras\C.exe");
+                    profiles.SetAllowed(0,visible,false);
+                    Assert(new TrafficProfiles(dir)[0].Count==3 && profiles[1].Count==0,"No guardó la selección");
+                    profiles.SetAllowed(0,visible,true);
+                    Assert(new TrafficProfiles(dir)[0].SetEquals(new[]{@"C:\Otras\C.exe"}),"Modificó lo oculto");
+                    try{profiles.SetAllowed(0,new[]{visible[0],"svc:Dhcp"},false);throw new Exception("Servicio protegido");}
+                    catch(InvalidOperationException){}
+                    Assert(profiles[0].Count==1 && new TrafficProfiles(dir)[0].Count==1,"Cambio parcial");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("Control de red · muestra carpeta y nombre descriptivo de servicio",delegate{
+                var app=new TrafficIdentity(@"C:\Ejemplo\CarpetaPrueba\appX.exe",null);
+                Assert(app.Column=="CarpetaPrueba" && app.Search.Contains("appX.exe"),"Identidad incompleta");
+                Assert(new TrafficIdentity("svc:Nombre","Descripción legible").Column=="Descripción legible","Servicio");
+            });
+            Check("Consultar IA · perfil seleccionado, tráfico y reglas sin rutas privadas",delegate{
+                var advice=new TrafficAdvice(1,TimeSpan.FromSeconds(60),true,false);
+                advice.Add(@"C:\Users\Privado\Juego.exe",true,false,new QosRule{Dscp=46},new Traffic{Down=100,Up=50},new Traffic{Down=200,Up=50},2,true,false);
+                advice.Add(@"C:\Users\Privado\Sync.exe",true,true,null,null,null,1,true,false);
+                advice.Add("svc:Ejemplo",false,false,null,null,null,1,true,true);
+                string output=advice.ToString();
+                Assert(output.Contains("Productividad") && !output.Contains("Privado") && output.Contains("Juego.exe | Permitido | Alta | 50 | 25 | 250"),"Datos incorrectos");
+                Assert(output.Contains("Sync.exe | Bloqueado") && output.Contains("Protegido") && output.Contains("Compartido"),"Faltan estados");
+            });
+            Check("QoS · prioridad y límite por perfil, bloqueo reversible y restablecimiento",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaQoS-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    string game=@"C:\Games\José's Game.exe",sync=@"C:\Apps\Sync.exe";
+                    var qos=new QosProfiles(dir);
+                    var blocks=new TrafficProfiles(dir);
+                    qos.Save(0,new QosRule{Path=game,Dscp=46});
+                    qos.Save(0,new QosRule{Path=sync,Dscp=8,Kbps=512});
+                    qos.Save(1,new QosRule{Path=sync,Dscp=-1,Kbps=1024});
+                    qos=new QosProfiles(dir);
+                    Assert(qos[0][game].Dscp==46 && qos[0][game].Kbps==0 && qos[0][sync].Kbps==512,"Reglas de Gaming");
+                    Assert(qos[1][sync].Kbps==1024 && qos[2].Count==0 && blocks[0].Count==0,"Perfiles mezclados");
+                    blocks.Toggle(0,sync);
+                    Assert(qos.Effective(0,blocks[0]).Count==1,"Un bloqueo debe prevalecer");
+                    blocks.Toggle(0,sync);
+                    Assert(qos.Effective(0,blocks[0]).Count==2,"No recuperó la prioridad");
+                    qos.Save(0,new QosRule{Path=sync,Dscp=-1});
+                    Assert(!new QosProfiles(dir)[0].ContainsKey(sync),"No retiró el límite");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("QoS · rechaza ámbitos globales, servicios y valores no permitidos",delegate{
+                foreach(var rule in new[]{new QosRule{Path=@"C:\*.exe",Dscp=46},new QosRule{Path="svc:BITS",Dscp=8},
+                    new QosRule{Path=@"C:\Game.exe",Dscp=77},new QosRule{Path=@"C:\Game.exe",Dscp=-1,Kbps=-20}}){
+                    try{rule.Validate();throw new Exception("Aceptó una política incorrecta");}catch(InvalidDataException){}
+                }
+            });
+            Check("Control de red · perfiles independientes y persistentes",delegate{
+                string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"AutoNautaRed-"+Guid.NewGuid().ToString("N"))).FullName;
+                try{
+                    var profiles=new TrafficProfiles(dir);
+                    profiles.Toggle(0,@"C:\Games\Updater.exe");profiles.Toggle(2,"svc:BITS");
+                    profiles=new TrafficProfiles(dir);
+                    Assert(profiles[0].SetEquals(new[]{@"c:\games\updater.exe"}) && profiles[1].Count==0 && profiles[2].SetEquals(new[]{"svc:BITS"}),"Perfiles mezclados");
+                    profiles.Toggle(0,@"c:\games\updater.exe");
+                    Assert(new TrafficProfiles(dir)[0].Count==0,"No retiró el bloqueo");
+                }finally{Directory.Delete(dir,true);}
+            });
+            Check("Control de red · WFP x64 y destinos protegidos",delegate{
+                Assert(NetworkFilters.LayoutValid(),"Estructuras WFP incorrectas");
+                foreach(string key in new[]{"svc:dNsCaChe","svc:DHCP","svc:",@"C:\Windows\System32\svchost.exe",@"C:\AutoNauta.exe",@"\\host\app.exe","PID 4"})
+                    Assert(!NetworkFilters.Safe(key),"Destino no protegido "+key);
+            });
+            Check("Control de red · separa PID y dirección IPv4 e IPv6 sin duplicar retransmisiones",delegate{
+                using(var trace=new TrafficTrace()){
+                    trace.Count(10,10,10);trace.Count(26,10,20);trace.Count(11,10,40);trace.Count(27,10,80);
+                    trace.Count(14,10,99);trace.Count(11,20,7);
+                    var chunk=trace.Read();
+                    Assert(chunk[10].Up==30 && chunk[10].Down==120 && chunk[20].Down==7 && trace.Read().Count==0,"Tráfico incorrecto");
+                }
+            });
             Check("Rechazos 401 y 403 informativos no repiten credenciales ni bloquean login",delegate{
                 foreach(int code in new[]{401,403})using(var test=new Scenario()){
                     test.Internet=true;test.Portal.QueryCode=code;

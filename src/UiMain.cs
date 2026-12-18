@@ -14,7 +14,7 @@ namespace NautaReconnect
         internal readonly Label StartupTitle,StartupDescription;
         internal readonly Label StatisticsTitle,StatisticsSince,DropsValue,RecoveriesValue,AttemptsValue,SuccessesValue;
         internal readonly Label Latency;
-        internal readonly FlatButton History;
+        internal readonly FlatButton History,TrafficControl;
         readonly Label dropsCaption,recoveriesCaption,attemptsCaption,successesCaption;
         internal readonly Label AccountTitle, AccountSummary, AccountHint, UserCaption, PasswordCaption, ActivityTitle, FooterNote;
         readonly Label timeCaption, downCaption, upCaption;
@@ -84,6 +84,8 @@ namespace NautaReconnect
 
             ActivityTitle = Make("Actividad reciente",Theme.Section,Palette.Secondary,Palette.Background);
             CopyActivity=new FlatButton("Copiar actividad",ButtonKind.Quiet){BackColor=Palette.Background};
+            TrafficControl=new FlatButton("Control de red",ButtonKind.Secondary);
+            Canvas.Controls.Add(TrafficControl);
             StatisticsTitle=Make("Esta ejecución",Theme.Section,Palette.Secondary,Palette.Background);
             History=new FlatButton("Historial",ButtonKind.Quiet){BackColor=Palette.Background,AccessibleName="Historial de interrupciones"};
             StatisticsSince=Make("La vigilancia no ha iniciado",Theme.Small,Palette.Muted,Palette.Background);
@@ -145,6 +147,7 @@ namespace NautaReconnect
             Size frame = SizeFromClientSize(ClientSize) - ClientSize;
             ClientSize = new Size(ClientSize.Width,Math.Max(Theme.S(400),Math.Min(preferredHeight,area.Height - frame.Height)));
         }
+        internal Size SizeFromClientSizeForNetwork(Size size){return SizeFromClientSize(size);}
         internal bool AccountExpanded { get { return accountExpanded; } }
         internal void SetAccountExpanded(bool expanded,bool cancelable) {
             accountExpanded = expanded; accountCancelable = cancelable;
@@ -233,7 +236,10 @@ namespace NautaReconnect
                 Label[] captions={dropsCaption,recoveriesCaption,attemptsCaption,successesCaption},values={DropsValue,RecoveriesValue,AttemptsValue,SuccessesValue};
                 for(int i=0;i<4;i++){Place(captions[i],x+i*statW,y+Theme.S(8)+oy,statW-Theme.S(4),Theme.S(18));Place(values[i],x+i*statW,y+Theme.S(27)+oy,statW-Theme.S(4),Theme.S(28));}
                 y+=Theme.S(66)+gap+Theme.S(6);
-                int copyW=CopyActivity.PreferredWidthFor(CopyActivity.Text);Place(ActivityTitle,m + Theme.S(4),y + oy,cardW-copyW-Theme.S(16),button);Place(CopyActivity,m+cardW-copyW,y+oy,copyW,button); y += button+Theme.S(6);
+                int copyW=CopyActivity.PreferredWidthFor(CopyActivity.Text),networkW=TrafficControl.PreferredWidthFor(TrafficControl.Text);
+                Place(ActivityTitle,m + Theme.S(4),y + oy,cardW-copyW-networkW-Theme.S(24),button);
+                Place(TrafficControl,m+cardW-copyW-networkW-Theme.S(8),y+oy,networkW,button);
+                Place(CopyActivity,m+cardW-copyW,y+oy,copyW,button); y += button+Theme.S(6);
                 int footer = button, minimum = Theme.S(64), listTop = y;
                 int listH = Math.Max(minimum,Canvas.ClientSize.Height - m - footer - gap - listTop);
                 activityCard = new Rectangle(m,listTop,cardW,listH);

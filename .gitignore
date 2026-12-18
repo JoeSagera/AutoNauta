@@ -1,4 +1,4 @@
-# Datos personales y secretos: nunca versionarlos.
+﻿# Datos personales y secretos: nunca versionarlos.
 config.json
 config.json.*
 .env
@@ -35,3 +35,13 @@ work/*
 
 # Paquetes descargables se adjuntan a la Release, no al historial Git.
 outputs/releases/
+# Exportaciones y preferencias de red privadas
+*.zip
+*.conf.dpapi
+*.lnk
+simplewall.json
+profile.xml
+red.json
+conexion.json
+velocidad.json
+qos.json

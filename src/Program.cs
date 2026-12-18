@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net;
 using System.Threading;
@@ -12,6 +12,8 @@ namespace NautaReconnect {
         public static int Main(string[] args) {
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             try {
+                if(args.Length>0 && args[0]=="--network-worker")return NetworkWorker.Run(args);
+                bool network=args.Length==1 && (args[0]=="--network" || args[0]=="--control-red");
                 if(args.Length>0&&args[0]=="--diagnostic")return Diagnostic(args.Length>1?args[1]:Path.Combine(DataPath,"diagnostico.json"));
                 if(args.Length>0&&args[0]=="--self-test")return CoreTests.Run();
                 bool preview=args.Length>0&&(args[0]=="--preview"||args[0]=="--ui-smoke");
@@ -20,13 +22,19 @@ namespace NautaReconnect {
                 Native.SetProcessDPIAware();
                 string data=preview?Path.Combine(Path.GetTempPath(),"NautaUiPreview-"+Guid.NewGuid().ToString("N")):DataPath;
                 using(var mutex=new Mutex(false,"Local\\ReconectorNauta-"+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value)){
-                    bool acquired=preview;try{if(!preview)acquired=mutex.WaitOne(background?0:5000);}catch(AbandonedMutexException){acquired=true;}
-                    if(!acquired){if(!background)MessageBox.Show("AutoNauta ya está abierto. Busca su indicador o el icono junto al reloj.","AutoNauta");return 0;}
+                    bool acquired=preview;try{if(!preview)acquired=mutex.WaitOne(background?0:300);}catch(AbandonedMutexException){acquired=true;}
+                    if(!acquired){
+                        if(!background && !UiContext.RequestWindow(network))
+                            MessageBox.Show("La instancia actual no admite esta acción. Sal de AutoNauta desde el menú junto al reloj y abre la versión actualizada.","AutoNauta");
+                        return 0;
+                    }
                     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
                     var engine=new Engine(new SettingsStore(data),preview);var context=new UiContext(engine,preview,background);
                     try{
                         if(args.Length>0&&args[0]=="--ui-smoke"){context.Smoke(args.Length>1?args[1]:Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"pruebas-visuales"));context.ExitThread();return 0;}
+                        context.SetupSuite(data,!preview);
                         if(startup||(args.Length>0&&args[0]=="--resume"))engine.Start();
+                        if(network)context.OpenNetwork();
                         Application.Run(context);
                     }finally{engine.Shutdown();if(!preview)mutex.ReleaseMutex();}
                 }
